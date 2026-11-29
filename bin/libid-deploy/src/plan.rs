@@ -47,12 +47,14 @@ use checks::{
     RootsNotaryService,
     RootsRotation,
     TrustRoots,
+    VerifierJwtRoots,
 };
 use libid_contracts::{
     bindings::{
         ceremony::{
             CeremonyProofVerifier,
             GoogleJwtRoots,
+            GooglePlatformVerifier,
             NotaryService,
             PlatformVerifierBase,
         },
@@ -486,9 +488,10 @@ impl Planner<'_> {
 
     /// One platform's Platform Verifier: whether it exists, whether its
     /// implementation pins the vendored circuit verifier and its trust
-    /// roots point at the deployed one at `circuit_address`, and whether it
-    /// is registered in the Supported Version Set of `proof_verifier`, when
-    /// that has code.
+    /// roots point at the deployed one at `circuit_address`, whether it
+    /// reads the declared root list when its profile reads one, and whether
+    /// it is registered in the Supported Version Set of `proof_verifier`,
+    /// when that has code.
     async fn platform_verifier(
         &mut self,
         platform: &'static Platform,
@@ -517,6 +520,18 @@ impl Planner<'_> {
                 wired,
                 pinned,
             });
+            if platform.reads_jwt_roots() {
+                let on_chain = GooglePlatformVerifier::new(proxy, &self.provider)
+                    .jwtRoots()
+                    .call()
+                    .await
+                    .map_err(|e| e.to_string());
+                self.push(VerifierJwtRoots {
+                    platform,
+                    declared: self.cfg.contracts.stack()?.jwt_roots,
+                    on_chain,
+                });
+            }
         }
 
         let registered = match proof_verifier {

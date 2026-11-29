@@ -322,6 +322,39 @@ impl From<RootsNotaryService> for Item {
     }
 }
 
+/// Whether the Google Platform Verifier reads its trusted moduli through
+/// the declared root list.
+pub(crate) struct VerifierJwtRoots {
+    /// The platform.
+    pub(crate) platform: &'static Platform,
+    /// The declared root list.
+    pub(crate) declared: Address,
+    /// `jwtRoots()`.
+    pub(crate) on_chain: Answer<Address>,
+}
+
+impl From<VerifierJwtRoots> for Item {
+    fn from(check: VerifierJwtRoots) -> Self {
+        let component = format!("{}.jwt_roots", check.platform.component());
+        let declared = check.declared;
+        match check.on_chain {
+            Ok(addr) if addr == declared => {
+                Item::new(component, Status::Ok, format!("{addr:#x}"))
+            }
+            Ok(addr) => Item::new(
+                component,
+                Status::Configure,
+                format!("points at {addr:#x}, file declares {declared:#x}"),
+            ),
+            Err(e) => Item::new(
+                component,
+                Status::Warn,
+                format!("jwtRoots read failed: {e}"),
+            ),
+        }
+    }
+}
+
 /// Whether the root list holds fresh keys; it holds nothing until a keeper
 /// has landed a rotation.
 pub(crate) struct RootsRotation {
@@ -730,6 +763,50 @@ mod tests {
             pinned: Ok(vendored),
         });
         assert_eq!(item.status, Status::Ok);
+    }
+
+    /// The Google verifier reading the declared root list is ok.
+    #[test]
+    fn a_verifier_on_the_declared_root_list_is_ok() {
+        let item = Item::from(VerifierJwtRoots {
+            platform: &GOOGLE,
+            declared: DECLARED,
+            on_chain: Ok(DECLARED),
+        });
+        assert_eq!(
+            item.component,
+            "contracts.google_platform_verifier.jwt_roots"
+        );
+        assert_eq!(item.status, Status::Ok);
+        assert_eq!(item.detail, format!("{DECLARED:#x}"));
+    }
+
+    /// The Google verifier on another root list is configured by
+    /// `setJwtRoots`, naming both lists.
+    #[test]
+    fn a_verifier_on_another_root_list_is_configured() {
+        let item = Item::from(VerifierJwtRoots {
+            platform: &GOOGLE,
+            declared: DECLARED,
+            on_chain: Ok(OTHER),
+        });
+        assert_eq!(item.status, Status::Configure);
+        assert_eq!(
+            item.detail,
+            format!("points at {OTHER:#x}, file declares {DECLARED:#x}")
+        );
+    }
+
+    /// A root list that cannot be read is a warning.
+    #[test]
+    fn an_unreadable_root_list_warns() {
+        let item = Item::from(VerifierJwtRoots {
+            platform: &GOOGLE,
+            declared: DECLARED,
+            on_chain: Err("execution reverted".into()),
+        });
+        assert_eq!(item.status, Status::Warn);
+        assert_eq!(item.detail, "jwtRoots read failed: execution reverted");
     }
 
     /// A Platform Verifier whose verifier cannot be read is a warning, and
