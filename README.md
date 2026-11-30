@@ -499,9 +499,10 @@ apply initiates it and, on anvil, completes it by impersonation.
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
    other sha256, or a binary whose `--version` differs from the tag. On a
-   network whose `aws.kms_deployer` is any other key, the guard also runs
-   `gh attestation verify` on the asset, and refuses it unless `release.yml`
-   attested it at the tag.
+   network whose `aws.kms_deployer` is any other key, the guard also
+   requires the tag's commit on main and runs `gh attestation verify` on the
+   asset, refusing it unless `release.yml` attested it from a commit on main
+   at the tag.
 3. Assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region parsed
    from the network file.
 4. KMS preflight before any transaction: `describe-key` must report an
