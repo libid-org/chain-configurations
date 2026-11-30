@@ -255,6 +255,7 @@ in the flow is the KMS key, which never leaves AWS.
 | `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `referral_splitter` — on a network that has one, validated the same way |
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The constructor takes all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
+| `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
 | `[funding.<name>]` | input | testnet files only: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Testnet top-ups](#testnet-top-ups) |
 
 The circuit verifiers are not in the file. They are a property of the
@@ -359,6 +360,20 @@ every declared Safe.
    Safe app.
 
 `plan --print-addresses` prints each declared Safe's address.
+
+## ERC-4337 EntryPoint
+
+A network with `[erc4337] entry_point = "0.9"` holds EntryPoint v0.9 at
+Ethereum's address, `0x433709009B8330FDa32311DF1C2AFA402eD8D009`, with its
+SenderCreator at `0x0A630a99Df908A81115A3022927Be82f9299987e`. The address
+follows from the keyless CREATE2 deployer, v0.9's salt and its init code
+(`bin/libid-deploy/entrypoint-0.9/`), which apply refuses unless it hashes
+to the pin in `src/entry_point.rs`.
+
+`plan` shows `erc4337.entry_point` as DEPLOY while the address holds no
+code. Apply then sends salt ++ init code to the CREATE2 deployer, about
+5.2M gas, and requires code at both addresses. Code already there is the
+same contract, whoever sent it, and apply sends nothing.
 
 ## Testnet top-ups
 

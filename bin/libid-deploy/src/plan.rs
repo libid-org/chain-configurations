@@ -77,6 +77,7 @@ use crate::{
         Verifiers,
     },
     config::NetworkConfig,
+    entry_point,
     names,
     platforms::{
         self,
@@ -213,6 +214,7 @@ impl Plan {
         }
         planner.stack().await?;
         planner.safes().await?;
+        planner.entry_point().await?;
         planner.funding().await?;
 
         Ok(Plan {
@@ -253,6 +255,15 @@ impl Planner<'_> {
             present,
         });
         Ok(present)
+    }
+
+    /// The declared EntryPoint: present, or a deploy for apply.
+    async fn entry_point(&mut self) -> Result<()> {
+        if let Some(erc4337) = &self.cfg.erc4337 {
+            self.code(entry_point::COMPONENT, erc4337.entry_point.address())
+                .await?;
+        }
+        Ok(())
     }
 
     /// Every component, in deploy order.

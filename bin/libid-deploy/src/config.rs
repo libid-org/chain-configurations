@@ -35,6 +35,7 @@ use libid_contracts::factory::{
 use serde::Deserialize;
 
 use crate::{
+    entry_point::Erc4337,
     funding::{
         Funding,
         FUNDED_CHAINS,
@@ -80,6 +81,10 @@ pub struct NetworkConfig {
     /// `[funding.<name>]`. Testnet files only.
     #[serde(default)]
     pub funding: BTreeMap<String, FundingConfig>,
+    /// The ERC-4337 EntryPoint the network holds, when it declares one:
+    /// `[erc4337]`.
+    #[serde(default)]
+    pub erc4337: Option<Erc4337>,
 }
 
 /// `[network]`.
