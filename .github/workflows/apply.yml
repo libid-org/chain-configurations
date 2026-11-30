@@ -41,7 +41,7 @@ on:
         # A network's FIRST apply needs confirm_fresh_deploy: the factory
         # is virgin on that chain. local-dev is deliberately absent: it has
         # no KMS key and its chain exists only inside a CI run.
-        options: [eden-testnet, sepolia, arbitrum-sepolia, ethereum, arbitrum, base, bsc, eden]
+        options: [eden-testnet, sepolia, arbitrum-sepolia, ethereum, arbitrum, base, bsc, eden, avalanche, optimism, monad, arc, polygon]
         default: eden-testnet
       mode:
         description: "plan is read-only; apply sends transactions"
