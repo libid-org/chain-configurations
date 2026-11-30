@@ -29,8 +29,9 @@ name: Apply
 # tag in `release`, never "the latest". The `guard` job shows that asset's
 # sha256 before an approval is asked for, and the apply job refuses a
 # download with any other. On a network signed by any key but the testnet
-# deployer's, the guard also verifies the asset's provenance attestation:
-# `release.yml` built those bytes at that tag. A branch build, and a
+# deployer's, the guard also requires the tag's commit on main and verifies
+# the asset's provenance attestation: `release.yml` built those bytes from
+# that commit at that tag. A branch build, and a
 # `contracts_ref`, run only on a network whose file signs with the testnet
 # deployer key: the guard refuses them anywhere else.
 
@@ -111,8 +112,9 @@ jobs:
       # With source: release it also reads the Linux asset's sha256 from the
       # release, writes it to the summary the approver sees, and hands it to
       # the apply job, which refuses any other bytes. On a network not signed
-      # by the testnet key it downloads the asset and verifies that
-      # release.yml built it at the tag before any approval is asked for.
+      # by the testnet key it requires the tag's commit on main, downloads the
+      # asset and verifies that release.yml built it from that commit at the
+      # tag, before any approval is asked for.
       - name: Refuse a binary this network may not run
         id: check
         env:
@@ -145,6 +147,9 @@ jobs:
                 { echo "::error::no release $RELEASE in $GITHUB_REPOSITORY"; exit 1; }
               [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
                 { echo "::error::release $RELEASE has no $asset with a sha256 digest"; exit 1; }
+              commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE" --jq .sha) ||
+                { echo "::error::no tag $RELEASE in $GITHUB_REPOSITORY"; exit 1; }
+              [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::tag $RELEASE names no commit"; exit 1; }
               {
                 echo "asset=$asset"
                 echo "sha256=${digest#sha256:}"
@@ -153,17 +158,23 @@ jobs:
                 echo "### Binary"
                 echo "- libid-deploy $RELEASE"
                 echo "- $asset sha256 \`${digest#sha256:}\`; the apply job refuses any other bytes"
+                echo "- tag $RELEASE at commit \`$commit\`"
               } >> "$GITHUB_STEP_SUMMARY"
               if [ "$key" != "$TESTNET_KEY" ]; then
+                on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status) ||
+                  { echo "::error::cannot compare $commit with main"; exit 1; }
+                [ "$on_main" = identical ] || [ "$on_main" = ahead ] ||
+                  { echo "::error::tag $RELEASE is at $commit, which is not on main ($on_main); $NETWORK signs with $key and runs only a release of a commit on main"; exit 1; }
                 gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP/release"
                 sum=$(sha256sum "$RUNNER_TEMP/release/$asset" | cut -d' ' -f1)
                 [ "$sum" = "${digest#sha256:}" ] ||
                   { echo "::error::$asset has sha256 $sum, not the release's ${digest#sha256:}"; exit 1; }
                 gh attestation verify "$RUNNER_TEMP/release/$asset" --repo "$GITHUB_REPOSITORY" \
                   --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-                  --source-ref "refs/tags/$RELEASE" ||
-                  { echo "::error::$asset has no provenance attestation from release.yml at refs/tags/$RELEASE; $NETWORK signs with $key and runs only an attested release"; exit 1; }
-                echo "- provenance verified: release.yml built $asset at refs/tags/$RELEASE" >> "$GITHUB_STEP_SUMMARY"
+                  --source-ref "refs/tags/$RELEASE" --source-digest "$commit" --signer-digest "$commit" \
+                  --deny-self-hosted-runners ||
+                  { echo "::error::$asset has no provenance attestation from release.yml at refs/tags/$RELEASE, commit $commit; $NETWORK signs with $key and runs only an attested release"; exit 1; }
+                echo "- provenance verified: release.yml built $asset from $commit, on main, at refs/tags/$RELEASE" >> "$GITHUB_STEP_SUMMARY"
               fi
               ;;
             branch)
