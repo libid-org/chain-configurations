@@ -15,7 +15,13 @@ name: Release
 # ever needed.
 #
 # Every third-party action is pinned by commit SHA, with the tag in a
-# comment, so a moved tag cannot change what executes.
+# comment, so a moved tag cannot change what executes; the Linux build's
+# container is pinned by digest the same way.
+#
+# Each build attests its tarball's provenance (actions/attest-build-provenance):
+# a signed statement that this workflow built those bytes at the release's
+# tag. The apply workflow's guard verifies it before a network signed by a
+# mainnet key runs the asset, so a replaced asset has no attestation to pass.
 
 on:
   release:
@@ -70,12 +76,19 @@ jobs:
     # ubuntu-22.04, aws-lc-sys emitted glibc-2.38 __isoc23_* references.
     # Same environment the original monorepo builds the identical AWS SDK
     # stack in.
-    container: rust:1.97-slim-bookworm
+    # The multi-arch index digest, so both runners' architectures resolve it.
+    container: rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 # rust:1.97-slim-bookworm
     # The container's default step shell is dash; the scripts are bash.
     defaults:
       run:
         shell: bash
     timeout-minutes: 45
+    # Job permissions replace the workflow's: the upload writes the release,
+    # and the attestation needs the OIDC token and the attestations write.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       matrix:
         include:
@@ -113,6 +126,11 @@ jobs:
           tar -czf "${name}.tar.gz" "$name"
           echo "asset=${name}.tar.gz" >> "$GITHUB_OUTPUT"
 
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.asset }}
+
       - name: Upload release asset
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
@@ -132,6 +150,12 @@ jobs:
     needs: checks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    # Job permissions replace the workflow's: the upload writes the release,
+    # and the attestation needs the OIDC token and the attestations write.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     strategy:
       matrix:
         include:
@@ -170,6 +194,11 @@ jobs:
           cp "target/${TARGET}/release/libid-deploy" "$name/"
           tar -czf "${name}.tar.gz" "$name"
           echo "asset=${name}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.package.outputs.asset }}
 
       - name: Upload release asset
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
