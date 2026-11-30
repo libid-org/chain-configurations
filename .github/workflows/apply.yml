@@ -28,9 +28,11 @@ name: Apply
 # THE BINARY IS NAMED AT DISPATCH. `source: release` runs the asset of the
 # tag in `release`, never "the latest". The `guard` job shows that asset's
 # sha256 before an approval is asked for, and the apply job refuses a
-# download with any other. A branch build, and a `contracts_ref`, run only on
-# a network whose file signs with the testnet deployer key: the guard refuses
-# them anywhere else.
+# download with any other. On a network signed by any key but the testnet
+# deployer's, the guard also verifies the asset's provenance attestation:
+# `release.yml` built those bytes at that tag. A branch build, and a
+# `contracts_ref`, run only on a network whose file signs with the testnet
+# deployer key: the guard refuses them anywhere else.
 
 on:
   workflow_dispatch:
@@ -97,6 +99,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # gh attestation verify reads the asset's attestations.
+      attestations: read
     outputs:
       asset: ${{ steps.check.outputs.asset }}
       sha256: ${{ steps.check.outputs.sha256 }}
@@ -106,7 +110,9 @@ jobs:
           persist-credentials: false
       # With source: release it also reads the Linux asset's sha256 from the
       # release, writes it to the summary the approver sees, and hands it to
-      # the apply job, which refuses any other bytes.
+      # the apply job, which refuses any other bytes. On a network not signed
+      # by the testnet key it downloads the asset and verifies that
+      # release.yml built it at the tag before any approval is asked for.
       - name: Refuse a binary this network may not run
         id: check
         env:
@@ -148,6 +154,17 @@ jobs:
                 echo "- libid-deploy $RELEASE"
                 echo "- $asset sha256 \`${digest#sha256:}\`; the apply job refuses any other bytes"
               } >> "$GITHUB_STEP_SUMMARY"
+              if [ "$key" != "$TESTNET_KEY" ]; then
+                gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP/release"
+                sum=$(sha256sum "$RUNNER_TEMP/release/$asset" | cut -d' ' -f1)
+                [ "$sum" = "${digest#sha256:}" ] ||
+                  { echo "::error::$asset has sha256 $sum, not the release's ${digest#sha256:}"; exit 1; }
+                gh attestation verify "$RUNNER_TEMP/release/$asset" --repo "$GITHUB_REPOSITORY" \
+                  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+                  --source-ref "refs/tags/$RELEASE" ||
+                  { echo "::error::$asset has no provenance attestation from release.yml at refs/tags/$RELEASE; $NETWORK signs with $key and runs only an attested release"; exit 1; }
+                echo "- provenance verified: release.yml built $asset at refs/tags/$RELEASE" >> "$GITHUB_STEP_SUMMARY"
+              fi
               ;;
             branch)
               [ -z "$RELEASE" ] || { echo "::error::release names a tag for source: release; leave it empty with source: branch"; exit 1; }
@@ -198,8 +215,9 @@ jobs:
 
       # ── The binary: the named release's asset, or cargo from the branch ─
       # A release asset can be replaced under its tag, so the tarball must
-      # match the sha256 the guard job showed before approval, and the binary
-      # must report the tag's version.
+      # match the sha256 the guard job showed (and, off the testnet key,
+      # verified the provenance of) before approval, and the binary must
+      # report the tag's version.
       - name: Download libid-deploy ${{ inputs.release }}
         if: inputs.source == 'release'
         env:

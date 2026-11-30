@@ -498,7 +498,10 @@ apply initiates it and, on anvil, completes it by impersonation.
    `source: release` needs a `release` tag that exists. The guard reads
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
-   other sha256, or a binary whose `--version` differs from the tag.
+   other sha256, or a binary whose `--version` differs from the tag. On a
+   network whose `aws.kms_deployer` is any other key, the guard also runs
+   `gh attestation verify` on the asset, and refuses it unless `release.yml`
+   attested it at the tag.
 3. Assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region parsed
    from the network file.
 4. KMS preflight before any transaction: `describe-key` must report an
@@ -571,7 +574,8 @@ checks on the released ref, then builds `libid-deploy` for four targets —
 `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
 `aarch64-apple-darwin` and `x86_64-apple-darwin`, each natively on a runner
 of its architecture — and uploads `libid-deploy-<version>-<target>.tar.gz`
-for each as a release asset. The apply workflow's default `source:
+for each as a release asset, with a provenance attestation of each tarball
+signed for `release.yml` at the tag. The apply workflow's default `source:
 release` runs the Linux x86_64 asset of the tag its `release` input names.
 
 ## Development
