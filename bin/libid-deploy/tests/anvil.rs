@@ -84,6 +84,7 @@ use libid_contracts::{
     factory::{
         predict_address,
         FactoryGenesis,
+        CREATE2_DEPLOYER,
     },
     Artifacts,
 };
@@ -97,6 +98,10 @@ use libid_deploy::{
         Circuit,
     },
     config::NetworkConfig,
+    entry_point::{
+        self,
+        EntryPointRelease,
+    },
     funding::TopUp,
     names,
     plan::{
@@ -3019,4 +3024,132 @@ async fn the_cli_refuses_fund_over_a_file_without_funding() {
     assert!(stderr.contains("--fund given but"), "{stderr}");
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
     assert_eq!(provider.get_block_number().await.unwrap(), 0);
+}
+
+/// Opt `path` into the ERC-4337 EntryPoint v0.9, as the Eden files do.
+fn declare_entry_point(path: &Path) {
+    let mut body = std::fs::read_to_string(path).expect("read network file");
+    body.push_str("\n[erc4337]\nentry_point = \"0.9\"\n");
+    std::fs::write(path, body).expect("write network file");
+}
+
+/// A network without `[erc4337]` plans no EntryPoint line. One that opts in
+/// plans it missing; apply sends the keyless CREATE2 deploy, which leaves
+/// code at the EntryPoint and at the SenderCreator its constructor creates;
+/// the next plan finds it present and the next apply sends nothing.
+#[tokio::test]
+async fn the_declared_entry_point_deploys_once_at_its_ethereum_address() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let release = EntryPointRelease::V0_9;
+
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let undeclared = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(undeclared.status_of(entry_point::COMPONENT), None);
+
+    declare_entry_point(&path);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let fresh = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(
+        fresh.status_of(entry_point::COMPONENT),
+        Some(Status::Deploy)
+    );
+
+    let summary = apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    for (component, address) in [
+        (entry_point::COMPONENT, release.address()),
+        (
+            entry_point::SENDER_CREATOR_COMPONENT,
+            release.sender_creator(),
+        ),
+    ] {
+        assert!(
+            !provider.get_code_at(address).await.unwrap().is_empty(),
+            "{component} has no code at {address:#x}"
+        );
+        assert!(
+            summary.deployed.contains(&(component.to_string(), address)),
+            "{component}: {:?}",
+            summary.deployed
+        );
+    }
+
+    let present = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(present.status_of(entry_point::COMPONENT), Some(Status::Ok));
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let again = apply_with(&path, apply::Options::default()).await;
+    assert!(again.deployed.is_empty(), "{:?}", again.deployed);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
+}
+
+/// Anyone may send the keyless deploy first: apply then finds the
+/// EntryPoint present and sends nothing for it.
+#[tokio::test]
+async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let release = EntryPointRelease::V0_9;
+    // The stack and the CREATE2 deployer it installs, before the opt-in.
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let stranger = Address::repeat_byte(0x45);
+    provider
+        .anvil_set_balance(stranger, Unit::ETHER.wei())
+        .await
+        .expect("anvil_setBalance");
+    provider
+        .anvil_impersonate_account(stranger)
+        .await
+        .expect("anvil_impersonateAccount");
+    let tx = TransactionRequest::default()
+        .from(stranger)
+        .to(CREATE2_DEPLOYER)
+        .input(release.deploy_input().expect("init code").into());
+    let receipt = provider
+        .send_transaction(tx)
+        .await
+        .expect("the stranger's deploy")
+        .get_receipt()
+        .await
+        .expect("receipt");
+    assert!(receipt.status(), "{receipt:?}");
+    provider
+        .anvil_stop_impersonating_account(stranger)
+        .await
+        .expect("anvil_stopImpersonatingAccount");
+
+    declare_entry_point(&path);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(plan.status_of(entry_point::COMPONENT), Some(Status::Ok));
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let summary = apply_with(&path, apply::Options::default()).await;
+    assert!(summary.deployed.is_empty(), "{:?}", summary.deployed);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
 }

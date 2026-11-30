@@ -33,6 +33,7 @@
 //! next ([`crate::safes`]), and the testnet top-ups last
 //! ([`crate::funding`]), so a run that fails before them sends no funds.
 
+mod entry_point;
 mod funding;
 mod read_at;
 mod safes;
@@ -490,6 +491,7 @@ impl<'a> Applier<'a> {
         self.converge_factory_owner(operational_owner).await?;
 
         self.safes().await?;
+        self.entry_point().await?;
         self.funding().await?;
 
         // Nothing is recorded back: the file already declares every

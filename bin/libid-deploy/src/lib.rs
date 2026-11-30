@@ -14,12 +14,14 @@
 //! the contracts are. What this crate adds is WHERE things land
 //! ([`names`], [`circuits`]) and the convergence that puts them there,
 //! the referral splitter a bind pays its fee to ([`splitter`]), the Safe
-//! multisigs a network holds beside the stack ([`safes`]), and the testnet
-//! addresses the deployer tops up ([`funding`]).
+//! multisigs a network holds beside the stack ([`safes`]), the ERC-4337
+//! EntryPoint it may declare ([`entry_point`]), and the testnet addresses the
+//! deployer tops up ([`funding`]).
 
 pub mod apply;
 pub mod circuits;
 pub mod config;
+pub mod entry_point;
 pub mod funding;
 pub mod names;
 pub mod plan;
