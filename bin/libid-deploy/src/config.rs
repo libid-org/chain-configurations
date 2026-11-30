@@ -1154,6 +1154,27 @@ google_platform_verifier = "{google}"
         }
     }
 
+    /// On Avalanche the keeper's 1.5 AVAX validates and 2 AVAX is refused:
+    /// a mainnet's cap is its keeper's target.
+    #[test]
+    fn a_keeper_target_above_avalanches_cap_is_refused() {
+        let avalanche = |target: &str| {
+            with_funding("keeper", E2E_WALLET, target)
+                .replace("chain_id = 31337", "chain_id = 43114")
+        };
+        let cfg: NetworkConfig =
+            toml::from_str(&avalanche("1500000000000000000")).unwrap();
+        cfg.validate().expect("1.5 AVAX validates");
+        let err = refusal(&avalanche("2000000000000000000"));
+        assert!(
+            err.contains(
+                "[funding] tops up to 2000000000000000000 wei in all, above the \
+                 1500000000000000000 wei one run may send on chain 43114 (avalanche)"
+            ),
+            "{err}"
+        );
+    }
+
     /// Targets that each fit the chain's cap but together exceed it are
     /// refused: the cap bounds what one run sends on the chain.
     #[test]

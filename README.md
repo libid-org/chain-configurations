@@ -256,7 +256,7 @@ in the flow is the KMS key, which never leaves AWS.
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The constructor takes all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
-| `[funding.<name>]` | input | testnet files only: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Testnet top-ups](#testnet-top-ups) |
+| `[funding.<name>]` | input | on a chain the [funded table](#top-ups) lists: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Top-ups](#top-ups) |
 
 The circuit verifiers are not in the file. They are a property of the
 binary's contracts pin — which carries the circuits release — not of a
@@ -375,10 +375,11 @@ code. Apply then sends salt ++ init code to the CREATE2 deployer, about
 5.2M gas, and requires code at both addresses. Code already there is the
 same contract, whoever sent it, and apply sends nothing.
 
-## Testnet top-ups
+## Top-ups
 
 Each `[funding.<name>]` table names an address the deployer keeps funded,
-such as the wallet the e2e tests bind from:
+such as the wallet the e2e tests bind from on a testnet, or the keeper's
+signer on a mainnet:
 
 ```toml
 [funding.e2e]
@@ -405,7 +406,9 @@ line per entry: `ok` at or above the target, `configure` with the amount
 
 `validate` refuses `[funding]` on any chain but those in the table in
 `bin/libid-deploy/src/funding.rs`, and targets whose sum exceeds that
-chain's cap, the most one run sends on the chain:
+chain's cap, the most one run sends on the chain. A testnet's cap is a
+week of the e2e tests' binds; a mainnet's is its keeper's target, so
+raising a mainnet top-up takes a code change and a release:
 
 | Chain | Chain id | Cap |
 |---|---|---|
@@ -413,6 +416,11 @@ chain's cap, the most one run sends on the chain:
 | Arbitrum Sepolia | 421614 | 0.056 ETH |
 | eden-testnet | 3735928814 | 0.045 TIA |
 | local-dev's anvil | 31337 | 10 ETH |
+| Avalanche | 43114 | 1.5 AVAX |
+| OP Mainnet | 10 | 0.005 ETH |
+| Monad | 143 | 1,000 MON |
+| Arc | 5042 | 10 USDC (native balance, 18 decimals) |
+| Polygon | 137 | 130 POL |
 
 Entry names are lowercase letters, digits and '_', like Safe names.
 
@@ -486,7 +494,7 @@ apply initiates it and, on anvil, completes it by impersonation.
 
 1. Inputs: `network` (choice), `mode` (`plan` default / `apply`), `upgrade`
    (comma list), `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
-   each `[funding.<name>]` address, testnet files only), `source`
+   each `[funding.<name>]` address on a funded chain), `source`
    (`release` downloads the binary of the tag named in `release`; `branch`
    builds with cargo), `release` (with `release`: the tag, such as
    `v0.23.0`), `contracts_ref` (with `branch`: a libid-contracts commit
@@ -592,7 +600,7 @@ release` runs the Linux x86_64 asset of the tag its `release` input names.
   the referral splitter — its deploy, a referred fee reconciled between the
   treasury Safe and the escrow, its settings following the file, and its
   landing with the registry upgrade that pays it — the Safes on Safe
-  contracts apply installs, the testnet top-ups — to the target exactly,
+  contracts apply installs, the top-ups — to the target exactly,
   once, only under `--fund`, and after every other step —
   the Platform Verifier deploy/register/rotate path, the network-invariance
   proof: two separate bare anvils converge onto the same
