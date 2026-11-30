@@ -178,7 +178,9 @@ forever, on every network — names are frozen. The testnet table, deployer
 | `contracts.google_platform_verifier` | `libid.GooglePlatformVerifier.2` | `0x355143c93a645ae914b1315eb1b580072207e0f2` |
 
 The mainnet table, deployer `0x7e00d33b5c571ca2b2879309c4846ddd80f4128e`
-(Ethereum, Arbitrum One, Base, BNB Smart Chain and Eden, `networks/{ethereum,arbitrum,base,bsc,eden}.toml`):
+(Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, Avalanche C-Chain, OP Mainnet,
+Monad, Arc and Polygon PoS,
+`networks/{ethereum,arbitrum,base,bsc,eden,avalanche,optimism,monad,arc,polygon}.toml`):
 
 | Config key | Address (mainnet) |
 |---|---|
