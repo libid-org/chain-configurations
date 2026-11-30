@@ -584,6 +584,14 @@ impl NetworkConfig {
                          sent from"
                     );
                 }
+                if let Some(recipient) = chain.recipient.filter(|r| *r != funding.address)
+                {
+                    bail!(
+                        "{label}.address {:#x} is not {recipient:#x}, the one address \
+                         the deployer funds on chain {chain}",
+                        funding.address
+                    );
+                }
                 if let Some((key, _)) =
                     declared.iter().find(|(_, a)| *a == funding.address)
                 {
@@ -714,7 +722,10 @@ pub(crate) mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::funding::FundedChain;
+    use crate::funding::{
+        FundedChain,
+        MAINNET_KEEPER,
+    };
 
     fn networks_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../networks")
@@ -1062,6 +1073,14 @@ google_platform_verifier = "{google}"
     /// Sepolia's row of the funded table.
     const SEPOLIA: FundedChain = FUNDED_CHAINS[0];
 
+    /// The address a test tops up on `chain`: its recipient, else the e2e
+    /// wallet.
+    fn wallet_on(chain: &FundedChain) -> String {
+        chain
+            .recipient
+            .map_or_else(|| E2E_WALLET.to_string(), |r| format!("{r:#x}"))
+    }
+
     /// The canonical file with `[funding.<name>]`.
     fn with_funding(name: &str, address: &str, top_up_to_wei: &str) -> String {
         format!(
@@ -1120,7 +1139,7 @@ google_platform_verifier = "{google}"
     #[test]
     fn every_funded_chain_accepts_funding() {
         for chain in FUNDED_CHAINS {
-            let text = with_funding("e2e", E2E_WALLET, "1").replace(
+            let text = with_funding("e2e", &wallet_on(chain), "1").replace(
                 "chain_id = 31337",
                 &format!("chain_id = {}", chain.chain_id),
             );
@@ -1136,7 +1155,7 @@ google_platform_verifier = "{google}"
     fn a_funding_target_above_the_chains_cap_is_refused() {
         for chain in FUNDED_CHAINS {
             let on_chain = |target: U256| {
-                with_funding("e2e", E2E_WALLET, &target.to_string()).replace(
+                with_funding("e2e", &wallet_on(chain), &target.to_string()).replace(
                     "chain_id = 31337",
                     &format!("chain_id = {}", chain.chain_id),
                 )
@@ -1158,8 +1177,9 @@ google_platform_verifier = "{google}"
     /// a mainnet's cap is its keeper's target.
     #[test]
     fn a_keeper_target_above_avalanches_cap_is_refused() {
+        let keeper = format!("{MAINNET_KEEPER:#x}");
         let avalanche = |target: &str| {
-            with_funding("keeper", E2E_WALLET, target)
+            with_funding("keeper", &keeper, target)
                 .replace("chain_id = 31337", "chain_id = 43114")
         };
         let cfg: NetworkConfig =
@@ -1171,6 +1191,22 @@ google_platform_verifier = "{google}"
                 "[funding] tops up to 2000000000000000000 wei in all, above the \
                  1500000000000000000 wei one run may send on chain 43114 (avalanche)"
             ),
+            "{err}"
+        );
+    }
+
+    /// On a chain that names a recipient, any other address is refused, even
+    /// within the cap: Avalanche funds only the keeper.
+    #[test]
+    fn a_top_up_to_another_address_than_avalanches_keeper_is_refused() {
+        let text = with_funding("keeper", E2E_WALLET, "1")
+            .replace("chain_id = 31337", "chain_id = 43114");
+        let err = refusal(&text);
+        assert!(
+            err.contains(&format!(
+                "funding.keeper.address {E2E_WALLET} is not {MAINNET_KEEPER:#x}, the one \
+                 address the deployer funds on chain 43114 (avalanche)"
+            )),
             "{err}"
         );
     }

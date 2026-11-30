@@ -407,20 +407,23 @@ line per entry: `ok` at or above the target, `configure` with the amount
 `validate` refuses `[funding]` on any chain but those in the table in
 `bin/libid-deploy/src/funding.rs`, and targets whose sum exceeds that
 chain's cap, the most one run sends on the chain. A testnet's cap is a
-week of the e2e tests' binds; a mainnet's is its keeper's target, so
-raising a mainnet top-up takes a code change and a release:
+week of the e2e tests' binds, and any key may be funded there. A mainnet's
+cap is its keeper's target, and only the keeper's signer
+`0x6965e70034491cbabddc269ffb93903999edbf3f` may be funded there, so a
+larger top-up or another recipient on a mainnet takes a code change and a
+release:
 
-| Chain | Chain id | Cap |
-|---|---|---|
-| Sepolia | 11155111 | 0.74 ETH |
-| Arbitrum Sepolia | 421614 | 0.056 ETH |
-| eden-testnet | 3735928814 | 0.045 TIA |
-| local-dev's anvil | 31337 | 10 ETH |
-| Avalanche | 43114 | 1.5 AVAX |
-| OP Mainnet | 10 | 0.005 ETH |
-| Monad | 143 | 1,000 MON |
-| Arc | 5042 | 10 USDC (native balance, 18 decimals) |
-| Polygon | 137 | 130 POL |
+| Chain | Chain id | Cap | Recipient |
+|---|---|---|---|
+| Sepolia | 11155111 | 0.74 ETH | any |
+| Arbitrum Sepolia | 421614 | 0.056 ETH | any |
+| eden-testnet | 3735928814 | 0.045 TIA | any |
+| local-dev's anvil | 31337 | 10 ETH | any |
+| Avalanche | 43114 | 1.5 AVAX | keeper |
+| OP Mainnet | 10 | 0.005 ETH | keeper |
+| Monad | 143 | 1,000 MON | keeper |
+| Arc | 5042 | 10 USDC (native balance, 18 decimals) | keeper |
+| Polygon | 137 | 130 POL | keeper |
 
 Entry names are lowercase letters, digits and '_', like Safe names.
 
