@@ -8,6 +8,7 @@ use std::fmt;
 use alloy::{
     eips::BlockId,
     primitives::{
+        address,
         uint,
         Address,
         U256,
@@ -29,6 +30,8 @@ pub struct FundedChain {
     /// The most one run sends on the chain: the largest sum of
     /// `top_up_to_wei` its file may declare.
     pub max_top_up_wei: U256,
+    /// The one address its file may top up, `None` where any key may be.
+    pub recipient: Option<Address>,
 }
 
 impl fmt::Display for FundedChain {
@@ -37,63 +40,76 @@ impl fmt::Display for FundedChain {
     }
 }
 
+/// The keeper's signer on every mainnet, `alias/libid-mainnet-keeper`.
+pub const MAINNET_KEEPER: Address = address!("6965e70034491cbabddc269ffb93903999edbf3f");
+
 /// The chains whose deployer may fund an address, each with its cap. A
-/// testnet's cap is a week of the e2e tests' binds; a mainnet's is its
-/// keeper's target, so a larger top-up there takes a release.
+/// testnet's cap is a week of the e2e tests' binds and names no recipient; a
+/// mainnet's cap is its keeper's target and its recipient the keeper, so a
+/// larger top-up or another recipient there takes a release.
 pub const FUNDED_CHAINS: &[FundedChain] = &[
     FundedChain {
         chain_id: 11_155_111,
         network: "sepolia",
         // 0.74 ETH
         max_top_up_wei: uint!(740_000_000_000_000_000_U256),
+        recipient: None,
     },
     FundedChain {
         chain_id: 421_614,
         network: "arbitrum-sepolia",
         // 0.056 ETH
         max_top_up_wei: uint!(56_000_000_000_000_000_U256),
+        recipient: None,
     },
     FundedChain {
         chain_id: 3_735_928_814,
         network: "eden-testnet",
         // 0.045 TIA
         max_top_up_wei: uint!(45_000_000_000_000_000_U256),
+        recipient: None,
     },
     FundedChain {
         chain_id: 31_337,
         network: "local-dev",
         // 10 ETH
         max_top_up_wei: uint!(10_000_000_000_000_000_000_U256),
+        recipient: None,
     },
     FundedChain {
         chain_id: 43_114,
         network: "avalanche",
         // 1.5 AVAX
         max_top_up_wei: uint!(1_500_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
     },
     FundedChain {
         chain_id: 10,
         network: "optimism",
         // 0.005 ETH
         max_top_up_wei: uint!(5_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
     },
     FundedChain {
         chain_id: 143,
         network: "monad",
         // 1,000 MON
         max_top_up_wei: uint!(1_000_000_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
     },
     FundedChain {
         chain_id: 5_042,
         network: "arc",
         // 10 USDC, at the native balance's 18 decimals
         max_top_up_wei: uint!(10_000_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
     },
     FundedChain {
         chain_id: 137,
         network: "polygon",
         // 130 POL
         max_top_up_wei: uint!(130_000_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
     },
 ];
 
