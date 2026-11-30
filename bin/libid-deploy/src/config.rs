@@ -78,7 +78,7 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub safes: BTreeMap<String, SafeConfig>,
     /// The addresses `apply --fund` tops up from the deployer, by name:
-    /// `[funding.<name>]`. Testnet files only.
+    /// `[funding.<name>]`. Only on a chain [`FUNDED_CHAINS`] lists.
     #[serde(default)]
     pub funding: BTreeMap<String, FundingConfig>,
     /// The ERC-4337 EntryPoint the network holds, when it declares one:

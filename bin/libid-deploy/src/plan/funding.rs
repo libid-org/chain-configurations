@@ -1,4 +1,4 @@
-//! The plan lines of the declared testnet top-ups: what each address
+//! The plan lines of the declared top-ups: what each address
 //! holds, and what `apply --fund` sends it.
 
 use alloy::{

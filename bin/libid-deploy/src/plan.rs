@@ -9,7 +9,7 @@
 //! Once the factory exists the plan also diffs its on-chain `deployedAt`
 //! records against the config to surface drift. A declared referral
 //! splitter follows the escrow it pays through ([`crate::splitter`]), the
-//! declared Safes come next ([`crate::safes`]), and the testnet top-ups
+//! declared Safes come next ([`crate::safes`]), and the top-ups
 //! close the plan ([`crate::funding`]).
 
 mod checks;

@@ -30,7 +30,7 @@
 //! Honk verifiers and a Platform Verifier per platform pinned to one of them
 //! and registered into the Supported Version Set, without which the
 //! registry accepts no binding for the platform. The declared Safes come
-//! next ([`crate::safes`]), and the testnet top-ups last
+//! next ([`crate::safes`]), and the top-ups last
 //! ([`crate::funding`]), so a run that fails before them sends no funds.
 
 mod entry_point;
