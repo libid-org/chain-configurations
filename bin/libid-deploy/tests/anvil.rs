@@ -77,7 +77,10 @@ use libid_contracts::{
         referral::ReferralSplitter,
     },
     circuits::deploy_honk_verifier,
-    deploy::deploy_contract_from,
+    deploy::{
+        deploy_contract_from,
+        ProxyReads,
+    },
     factory::{
         predict_address,
         FactoryGenesis,
@@ -524,10 +527,13 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
+    let jwt_roots: Address = cfg.contracts.google_jwt_roots.get().unwrap();
+    let google_proxy: Address = cfg.contracts.google_platform_verifier.get().unwrap();
 
     // Drift: the owner (the anvil #0 key, which is also the apply signer)
-    // points the identity registry somewhere else and changes the fee and
-    // the fee recipient.
+    // points the identity registry somewhere else, changes the fee and the
+    // fee recipient, and points the Google verifier at the root list's
+    // implementation, which answers the same AUTHORITY.
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
@@ -556,6 +562,18 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
         .get_receipt()
         .await
         .unwrap();
+    let roots_implementation = owned
+        .implementation_of(jwt_roots, BlockId::latest())
+        .await
+        .unwrap();
+    GooglePlatformVerifier::new(google_proxy, &owned)
+        .setJwtRoots(roots_implementation)
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
+        .await
+        .unwrap();
 
     let drifted = Plan::build(&cfg, &file_rpc(&cfg))
         .await
@@ -570,6 +588,10 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     );
     assert_eq!(
         drifted.status_of("notary_service.fee_recipient"),
+        Some(Status::Configure)
+    );
+    assert_eq!(
+        drifted.status_of("contracts.google_platform_verifier.jwt_roots"),
         Some(Status::Configure)
     );
     assert!(!drifted.has_deploys(), "drift is not a redeploy");
@@ -593,6 +615,14 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     assert_eq!(
         service.feeRecipient().call().await.unwrap(),
         NOTARY_FEE_RECIPIENT.parse::<Address>().unwrap()
+    );
+    assert_eq!(
+        GooglePlatformVerifier::new(google_proxy, &provider)
+            .jwtRoots()
+            .call()
+            .await
+            .unwrap(),
+        jwt_roots
     );
 }
 
@@ -1058,6 +1088,17 @@ async fn platform_verifiers_deploy_wire_and_register() {
                 .status_of(&format!("contracts.{}.trust_roots", platform.contracts_key)),
             Some(Status::Ok)
         );
+        let jwt_roots_line =
+            settled.status_of(&format!("contracts.{}.jwt_roots", platform.contracts_key));
+        if platform.reads_jwt_roots() {
+            assert_eq!(jwt_roots_line, Some(Status::Ok));
+        } else {
+            assert_eq!(
+                jwt_roots_line, None,
+                "{} reads no root list",
+                platform.label
+            );
+        }
     }
 
     // Every verifier upgrades, and its trust roots survive.
