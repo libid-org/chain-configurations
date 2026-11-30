@@ -58,9 +58,10 @@ notary = "0xcb5bf326745666041f57af74c27a43da822081c1"
 owner = ""
 
 [notary_service]
-# What one attestation verification costs, in wei: 0.000281 ETH, about $0.50
-# at $1,641.18 per ETH (CoinGecko, 2026-11-30 17:52 UTC). The same value as Base and Arbitrum. A TLSNotary profile
-# carries two attestations, so an X or GitHub binding pays 0.000562 ETH;
+# What one attestation verification costs, in wei: 0.000281 ETH, about $0.46
+# at $1,641.18 per ETH (CoinGecko, 2026-11-30 17:52 UTC), the same value as
+# Base and Arbitrum. A TLSNotary profile carries two attestations, so an X or
+# GitHub binding pays 0.000562 ETH;
 # Google's carries none. The fee accrues in the Notary Service until it is
 # swept to fee_recipient. Editing it makes apply send `setFee`.
 # The agent skill's MAX bounds it: README, "The agent link's fee bound".
@@ -105,8 +106,9 @@ referral_splitter = "0xc22bc309d7f2c7d921835d0cbfef02ebc84f7c98"
 # the identity registry's owner, and a held share waits for its referrer.
 [referral_splitter]
 share_bps = 3000
-# 0.005806 ETH, about $10 at $1,641.18 per ETH (CoinGecko, 2026-11-30 17:52 UTC):
-# what every bind through the splitter pays; any other amount reverts the bind.
+# 0.005806 ETH, about $9.53 at $1,641.18 per ETH (CoinGecko, 2026-11-30 17:52
+# UTC): what every bind through the splitter pays; any other amount reverts the
+# bind.
 # The agent skill's MAX bounds it: README, "The agent link's fee bound".
 fee_wei = "5806000000000000"
 # The registry_fees Safe below.
