@@ -1,7 +1,7 @@
 //! Top-ups: addresses a network file declares under `[funding.<name>]`, each
-//! with the balance `apply --fund` brings it up to from the deployer. One run sends at most the shortfall, so a rerun sends
-//! nothing more, and a file may declare a top-up only on a chain
-//! [`FUNDED_CHAINS`] lists.
+//! with the balance `apply --fund` brings it up to from the deployer. One run
+//! sends at most the shortfall, so a rerun sends nothing more, and a file may
+//! declare a top-up only on a chain [`FUNDED_CHAINS`] lists.
 
 use std::fmt;
 
