@@ -9,6 +9,7 @@ use std::fmt;
 use alloy::{
     eips::BlockId,
     primitives::{
+        uint,
         Address,
         U256,
     },
@@ -45,25 +46,25 @@ pub const FUNDED_CHAINS: &[FundedChain] = &[
         chain_id: 11_155_111,
         network: "sepolia",
         // 0.74 ETH
-        max_top_up_wei: U256::from_limbs([740_000_000_000_000_000, 0, 0, 0]),
+        max_top_up_wei: uint!(740_000_000_000_000_000_U256),
     },
     FundedChain {
         chain_id: 421_614,
         network: "arbitrum-sepolia",
         // 0.056 ETH
-        max_top_up_wei: U256::from_limbs([56_000_000_000_000_000, 0, 0, 0]),
+        max_top_up_wei: uint!(56_000_000_000_000_000_U256),
     },
     FundedChain {
         chain_id: 3_735_928_814,
         network: "eden-testnet",
         // 0.045 TIA
-        max_top_up_wei: U256::from_limbs([45_000_000_000_000_000, 0, 0, 0]),
+        max_top_up_wei: uint!(45_000_000_000_000_000_U256),
     },
     FundedChain {
         chain_id: 31_337,
         network: "local-dev",
         // 10 ETH
-        max_top_up_wei: U256::from_limbs([10_000_000_000_000_000_000, 0, 0, 0]),
+        max_top_up_wei: uint!(10_000_000_000_000_000_000_U256),
     },
 ];
 
