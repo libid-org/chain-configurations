@@ -1,6 +1,5 @@
-//! Testnet top-ups: addresses a network file declares under
-//! `[funding.<name>]`, each with the balance `apply --fund` brings it up to
-//! from the deployer. One run sends at most the shortfall, so a rerun sends
+//! Top-ups: addresses a network file declares under `[funding.<name>]`, each
+//! with the balance `apply --fund` brings it up to from the deployer. One run sends at most the shortfall, so a rerun sends
 //! nothing more, and a file may declare a top-up only on a chain
 //! [`FUNDED_CHAINS`] lists.
 
@@ -38,9 +37,9 @@ impl fmt::Display for FundedChain {
     }
 }
 
-/// The chains whose deployer may fund an address: the three testnets and
-/// local-dev's anvil. Their native tokens have no market value; a testnet's cap
-/// is a week of the e2e tests' binds.
+/// The chains whose deployer may fund an address, each with its cap. A
+/// testnet's cap is a week of the e2e tests' binds; a mainnet's is its
+/// keeper's target, so a larger top-up there takes a release.
 pub const FUNDED_CHAINS: &[FundedChain] = &[
     FundedChain {
         chain_id: 11_155_111,
@@ -65,6 +64,36 @@ pub const FUNDED_CHAINS: &[FundedChain] = &[
         network: "local-dev",
         // 10 ETH
         max_top_up_wei: uint!(10_000_000_000_000_000_000_U256),
+    },
+    FundedChain {
+        chain_id: 43_114,
+        network: "avalanche",
+        // 1.5 AVAX
+        max_top_up_wei: uint!(1_500_000_000_000_000_000_U256),
+    },
+    FundedChain {
+        chain_id: 10,
+        network: "optimism",
+        // 0.005 ETH
+        max_top_up_wei: uint!(5_000_000_000_000_000_U256),
+    },
+    FundedChain {
+        chain_id: 143,
+        network: "monad",
+        // 1,000 MON
+        max_top_up_wei: uint!(1_000_000_000_000_000_000_000_U256),
+    },
+    FundedChain {
+        chain_id: 5_042,
+        network: "arc",
+        // 10 USDC, at the native balance's 18 decimals
+        max_top_up_wei: uint!(10_000_000_000_000_000_000_U256),
+    },
+    FundedChain {
+        chain_id: 137,
+        network: "polygon",
+        // 130 POL
+        max_top_up_wei: uint!(130_000_000_000_000_000_000_U256),
     },
 ];
 
