@@ -1,5 +1,6 @@
 //! Deploying the referral splitter and converging its settings.
 
+use alloy::eips::BlockId;
 use anyhow::{
     anyhow,
     bail,
@@ -15,7 +16,6 @@ use libid_contracts::{
 
 use super::{
     Applier,
-    ReadAt,
     Upgrade,
 };
 use crate::{
@@ -63,9 +63,7 @@ impl Applier<'_> {
             return Ok(());
         };
         let stack = self.stack;
-        let at = if self.code_present(splitter.address).await? {
-            ReadAt::Latest
-        } else {
+        if !self.code_present(splitter.address).await? {
             let owner = IdentityRegistry::new(stack.identity_registry, &self.provider)
                 .owner()
                 .call()
@@ -76,23 +74,18 @@ impl Applier<'_> {
                 .factory_deploy_named(names::REFERRAL_SPLITTER, code)
                 .await?;
             tracing::info!(
-                addr = %deployed.address,
+                addr = %deployed,
                 name = names::REFERRAL_SPLITTER,
                 %owner,
                 "ReferralSplitter deployed"
             );
-            debug_assert_eq!(deployed.address, splitter.address);
+            debug_assert_eq!(deployed, splitter.address);
             self.summary
                 .deployed
-                .push(("contracts.referral_splitter".into(), deployed.address));
-            deployed.at
-        };
+                .push(("contracts.referral_splitter".into(), deployed));
+        }
 
-        let on_chain = at
-            .read("ReferralSplitter", |block| {
-                splitter.on_chain(&self.provider, block)
-            })
-            .await?;
+        let on_chain = splitter.on_chain(&self.provider, BlockId::latest()).await?;
         if !on_chain.wired_to(&stack) {
             bail!(
                 "the ReferralSplitter at {:#x} takes fees from {:#x} and pays through \
