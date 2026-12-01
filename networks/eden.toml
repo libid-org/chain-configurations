@@ -141,3 +141,8 @@ threshold = 1
 # holds no code. The WebWallet account (libID-contracts) is pinned to it.
 [erc4337]
 entry_point = "0.9"
+
+# The keeper's signer, which pays for its key rotations on this chain.
+[funding.keeper]
+address = "0x6965e70034491cbabddc269ffb93903999edbf3f"
+top_up_to_wei = "11500000000000000000"

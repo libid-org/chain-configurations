@@ -136,3 +136,8 @@ threshold = 1
 address = "0xca5b1b4b68b89ecd2aa25b8822b317741bb702ba"
 owners = ["0x7e00d33b5c571ca2b2879309c4846ddd80f4128e"]
 threshold = 1
+
+# The keeper's signer, which pays for its key rotations on this chain.
+[funding.keeper]
+address = "0x6965e70034491cbabddc269ffb93903999edbf3f"
+top_up_to_wei = "58000000000000000"

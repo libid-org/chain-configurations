@@ -1119,11 +1119,11 @@ google_platform_verifier = "{google}"
         assert!(cfg.funding().unwrap().is_empty());
     }
 
-    /// A chain off the funded table, a mainnet's, refuses `[funding]` and
-    /// names its chain id.
+    /// A chain off the funded table refuses `[funding]` and names its chain
+    /// id: Gnosis and Linea, which no network file declares.
     #[test]
-    fn funding_on_a_mainnet_chain_is_refused_naming_the_chain_id() {
-        for chain_id in [1u64, 42_161, 8_453, 56, 714] {
+    fn funding_on_a_chain_off_the_table_is_refused_naming_the_chain_id() {
+        for chain_id in [100u64, 59_144] {
             let text = with_funding("e2e", E2E_WALLET, "1")
                 .replace("chain_id = 31337", &format!("chain_id = {chain_id}"));
             let err = refusal(&text);
@@ -1193,6 +1193,62 @@ google_platform_verifier = "{google}"
             ),
             "{err}"
         );
+    }
+
+    /// The keeper's top-up on `chain_id` validates at `cap` wei and is refused
+    /// one wei above it, naming the chain as `label`.
+    fn keeper_cap_holds(chain_id: u64, label: &str, cap: &str) {
+        let keeper = format!("{MAINNET_KEEPER:#x}");
+        let on_chain = |target: &str| {
+            with_funding("keeper", &keeper, target)
+                .replace("chain_id = 31337", &format!("chain_id = {chain_id}"))
+        };
+        let cfg: NetworkConfig = toml::from_str(&on_chain(cap)).unwrap();
+        cfg.validate().unwrap_or_else(|e| panic!("{label}: {e}"));
+        let above = (U256::from_str_radix(cap, 10).unwrap() + U256::from(1)).to_string();
+        let err = refusal(&on_chain(&above));
+        assert!(
+            err.contains(&format!(
+                "[funding] tops up to {above} wei in all, above the {cap} wei one run may \
+                 send on chain {chain_id} ({label})"
+            )),
+            "{err}"
+        );
+    }
+
+    /// Ethereum's keeper is topped up to 0.058 ETH and no more. Break: raise
+    /// or lower Ethereum's `max_top_up_wei` in `FUNDED_CHAINS`.
+    #[test]
+    fn ethereums_keeper_cap_is_0_058_eth() {
+        keeper_cap_holds(1, "ethereum", "58000000000000000");
+    }
+
+    /// Arbitrum's keeper is topped up to 0.0045 ETH and no more. Break: raise
+    /// or lower Arbitrum's `max_top_up_wei` in `FUNDED_CHAINS`.
+    #[test]
+    fn arbitrums_keeper_cap_is_0_0045_eth() {
+        keeper_cap_holds(42_161, "arbitrum", "4500000000000000");
+    }
+
+    /// Base's keeper is topped up to 0.003 ETH and no more. Break: raise or
+    /// lower Base's `max_top_up_wei` in `FUNDED_CHAINS`.
+    #[test]
+    fn bases_keeper_cap_is_0_003_eth() {
+        keeper_cap_holds(8_453, "base", "3000000000000000");
+    }
+
+    /// BSC's keeper is topped up to 0.013 BNB and no more. Break: raise or
+    /// lower BSC's `max_top_up_wei` in `FUNDED_CHAINS`.
+    #[test]
+    fn bscs_keeper_cap_is_0_013_bnb() {
+        keeper_cap_holds(56, "bsc", "13000000000000000");
+    }
+
+    /// Eden's keeper is topped up to 11.5 TIA and no more. Break: raise or
+    /// lower Eden's `max_top_up_wei` in `FUNDED_CHAINS`.
+    #[test]
+    fn edens_keeper_cap_is_11_5_tia() {
+        keeper_cap_holds(714, "eden", "11500000000000000000");
     }
 
     /// On a chain that names a recipient, any other address is refused, even

@@ -424,6 +424,11 @@ release:
 | Monad | 143 | 1,000 MON | keeper |
 | Arc | 5042 | 10 USDC (native balance, 18 decimals) | keeper |
 | Polygon | 137 | 130 POL | keeper |
+| Ethereum | 1 | 0.058 ETH | keeper |
+| Arbitrum One | 42161 | 0.0045 ETH | keeper |
+| Base | 8453 | 0.003 ETH | keeper |
+| BNB Smart Chain | 56 | 0.013 BNB | keeper |
+| Eden | 714 | 11.5 TIA | keeper |
 
 Entry names are lowercase letters, digits and '_', like Safe names.
 
