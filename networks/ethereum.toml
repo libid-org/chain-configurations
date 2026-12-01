@@ -140,4 +140,4 @@ threshold = 1
 # The keeper's signer, which pays for its key rotations on this chain.
 [funding.keeper]
 address = "0x6965e70034491cbabddc269ffb93903999edbf3f"
-top_up_to_wei = "58000000000000000"
+top_up_to_wei = "10000000000000000"

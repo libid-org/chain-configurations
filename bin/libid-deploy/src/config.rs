@@ -1216,11 +1216,11 @@ google_platform_verifier = "{google}"
         );
     }
 
-    /// Ethereum's keeper is topped up to 0.058 ETH and no more. Break: raise
+    /// Ethereum's keeper is topped up to 0.01 ETH and no more. Break: raise
     /// or lower Ethereum's `max_top_up_wei` in `FUNDED_CHAINS`.
     #[test]
-    fn ethereums_keeper_cap_is_0_058_eth() {
-        keeper_cap_holds(1, "ethereum", "58000000000000000");
+    fn ethereums_keeper_cap_is_0_01_eth() {
+        keeper_cap_holds(1, "ethereum", "10000000000000000");
     }
 
     /// Arbitrum's keeper is topped up to 0.0045 ETH and no more. Break: raise
