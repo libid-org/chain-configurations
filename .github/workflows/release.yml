@@ -40,8 +40,8 @@ env:
   # foundryup also reads it as its `--install` default; the action passes `--install`
   # for any FOUNDRY_VERSION but `stable`.
   FOUNDRYUP_VERSION: 2.0.0
-  # sha256 of each Foundry v1.7.1 linux amd64 binary this workflow runs, as the release's
-  # provenance attestation lists them: foundryup's own attestation check fails open.
+  # sha256 of each Foundry binary this workflow runs, for FOUNDRY_VERSION on linux amd64,
+  # as the release's provenance attestation lists them; a version bump changes them.
   FOUNDRY_SHA256_ANVIL: 10c1c727d6c1de973aeb160e59875b9a9a23464d6e74149ee8abb30b3500311b
   RUST_VERSION: 1.97.1
   NIGHTLY: nightly-2026-08-10
