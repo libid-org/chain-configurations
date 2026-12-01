@@ -2629,6 +2629,34 @@ async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
     }
 }
 
+/// A fresh stack deployed and wired in one run through an endpoint whose
+/// `latest` state and estimates are one block behind the head: every read
+/// and estimate after a receipt goes to the newest receipt's block, so
+/// apply sees what each transaction left, a proxy's implementation before
+/// the factory deploy that points at it included, and converges.
+#[tokio::test]
+async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind() {
+    let anvil = spawn_anvil();
+    let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), behind.endpoint());
+    let deployed = apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(!deployed.deployed.is_empty(), "nothing deployed");
+
+    // Straight to anvil, a second apply finds nothing to deploy or wire.
+    write_network_file(dir.path(), &anvil.endpoint());
+    let again = apply_with(&path, apply::Options::default()).await;
+    assert!(again.deployed.is_empty(), "{:?}", again.deployed);
+    assert!(again.configured.is_empty(), "{:?}", again.configured);
+}
+
 /// A factory deploy that is mined and reverts, here out of gas under an
 /// estimate too low, stops apply with the revert and its transaction.
 #[tokio::test]

@@ -61,7 +61,10 @@ use alloy::{
         Provider,
         ProviderBuilder,
     },
-    rpc::types::TransactionRequest,
+    rpc::{
+        client::ClientBuilder,
+        types::TransactionRequest,
+    },
     sol_types::{
         SolCall,
         SolValue,
@@ -95,6 +98,7 @@ use libid_contracts::{
         predict_address,
         FactoryGenesis,
     },
+    landed::Landed,
     send_with_nonce_retry,
     Artifacts,
 };
@@ -359,9 +363,16 @@ impl<'a> Applier<'a> {
             rpc = %rpc.describe(),
             "applying"
         );
+        // Every state read and estimate after a receipt goes to that receipt's
+        // block, retried while the backend lacks it: a load-balanced endpoint
+        // can answer `latest` from a backend one block behind.
+        let client = ClientBuilder::default()
+            .layer(Landed::default())
+            .layer(Landed::retry())
+            .http(rpc.url().clone());
         let provider = ProviderBuilder::new()
             .wallet(wallet)
-            .connect_http(rpc.url().clone())
+            .connect_client(client)
             .erased();
 
         let chain_id = provider.get_chain_id().await.map_err(|e| {
