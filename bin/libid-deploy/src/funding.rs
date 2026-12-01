@@ -114,8 +114,8 @@ pub const FUNDED_CHAINS: &[FundedChain] = &[
     FundedChain {
         chain_id: 1,
         network: "ethereum",
-        // 0.058 ETH
-        max_top_up_wei: uint!(58_000_000_000_000_000_U256),
+        // 0.01 ETH
+        max_top_up_wei: uint!(10_000_000_000_000_000_U256),
         recipient: Some(MAINNET_KEEPER),
     },
     FundedChain {
