@@ -94,6 +94,10 @@ env:
   # foundryup also reads it as its `--install` default; the action passes `--install`
   # for any FOUNDRY_VERSION but `stable`.
   FOUNDRYUP_VERSION: 2.0.0
+  # sha256 of each Foundry v1.7.1 linux amd64 binary this workflow runs, as the release's
+  # provenance attestation lists them: foundryup's own attestation check fails open.
+  FOUNDRY_SHA256_CAST: ccd95a4607ca3ebfcb88bb90e7235cdb7f0564f5f1afa17478d5fccabbb222cb
+  FOUNDRY_SHA256_FORGE: 4f77da0810de94325734855d0ad58d70640aa8a5b2a837608ddf8c26da34355c
 
 jobs:
   # No environment, so a refused dispatch fails before a reviewer is asked to
@@ -288,6 +292,9 @@ jobs:
         if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+      - name: Check the Foundry binaries
+        if: inputs.contracts_ref != ''
+        run: printf '%s  %s\n' "$FOUNDRY_SHA256_FORGE" "$(command -v forge)" "$FOUNDRY_SHA256_CAST" "$(command -v cast)" | sha256sum --check --strict
       - name: Vendor the libid-contracts artifacts
         if: inputs.contracts_ref != ''
         working-directory: libid-contracts
@@ -339,6 +346,8 @@ jobs:
         if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+      - name: Check the Foundry binaries
+        run: printf '%s  %s\n' "$FOUNDRY_SHA256_CAST" "$(command -v cast)" | sha256sum --check --strict
 
       # ── AWS ────────────────────────────────────────────────────────────
       - name: Configure AWS credentials (OIDC)

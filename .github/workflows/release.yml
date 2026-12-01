@@ -40,6 +40,9 @@ env:
   # foundryup also reads it as its `--install` default; the action passes `--install`
   # for any FOUNDRY_VERSION but `stable`.
   FOUNDRYUP_VERSION: 2.0.0
+  # sha256 of each Foundry v1.7.1 linux amd64 binary this workflow runs, as the release's
+  # provenance attestation lists them: foundryup's own attestation check fails open.
+  FOUNDRY_SHA256_ANVIL: 10c1c727d6c1de973aeb160e59875b9a9a23464d6e74149ee8abb30b3500311b
   RUST_VERSION: 1.97.1
   NIGHTLY: nightly-2026-08-10
 
@@ -68,6 +71,8 @@ jobs:
         if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+      - name: Check the Foundry binaries
+        run: printf '%s  %s\n' "$FOUNDRY_SHA256_ANVIL" "$(command -v anvil)" | sha256sum --check --strict
       - uses: dtolnay/rust-toolchain@7c8d7d138f5c09cef361f8214cf96882cd029cdb # nightly
         with:
           toolchain: ${{ env.NIGHTLY }}

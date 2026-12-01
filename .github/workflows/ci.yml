@@ -30,6 +30,9 @@ env:
   # foundryup also reads it as its `--install` default; the action passes `--install`
   # for any FOUNDRY_VERSION but `stable`.
   FOUNDRYUP_VERSION: 2.0.0
+  # sha256 of each Foundry v1.7.1 linux amd64 binary this workflow runs, as the release's
+  # provenance attestation lists them: foundryup's own attestation check fails open.
+  FOUNDRY_SHA256_ANVIL: 10c1c727d6c1de973aeb160e59875b9a9a23464d6e74149ee8abb30b3500311b
   # Rust stable, pinned so a toolchain release cannot break CI mid-PR.
   RUST_VERSION: 1.97.1
   # Nightly is for `cargo +nightly fmt` ONLY: rustfmt options like
@@ -67,6 +70,8 @@ jobs:
         if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+      - name: Check the Foundry binaries
+        run: printf '%s  %s\n' "$FOUNDRY_SHA256_ANVIL" "$(command -v anvil)" | sha256sum --check --strict
 
       # Nightly first, stable second: this action makes the LAST toolchain it
       # installs the default, and everything except `cargo +nightly fmt` must
