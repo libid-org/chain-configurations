@@ -111,6 +111,41 @@ pub const FUNDED_CHAINS: &[FundedChain] = &[
         max_top_up_wei: uint!(130_000_000_000_000_000_000_U256),
         recipient: Some(MAINNET_KEEPER),
     },
+    FundedChain {
+        chain_id: 1,
+        network: "ethereum",
+        // 0.058 ETH
+        max_top_up_wei: uint!(58_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
+    },
+    FundedChain {
+        chain_id: 42_161,
+        network: "arbitrum",
+        // 0.0045 ETH
+        max_top_up_wei: uint!(4_500_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
+    },
+    FundedChain {
+        chain_id: 8_453,
+        network: "base",
+        // 0.003 ETH
+        max_top_up_wei: uint!(3_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
+    },
+    FundedChain {
+        chain_id: 56,
+        network: "bsc",
+        // 0.013 BNB
+        max_top_up_wei: uint!(13_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
+    },
+    FundedChain {
+        chain_id: 714,
+        network: "eden",
+        // 11.5 TIA
+        max_top_up_wei: uint!(11_500_000_000_000_000_000_U256),
+        recipient: Some(MAINNET_KEEPER),
+    },
 ];
 
 /// One declared top-up.
