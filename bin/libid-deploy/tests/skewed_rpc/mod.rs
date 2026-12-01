@@ -55,8 +55,13 @@ use url::Url;
 
 /// The state reads a skew applies to, each with the position of its block
 /// parameter.
-const READS: [(&str, usize); 3] =
-    [("eth_call", 1), ("eth_getCode", 1), ("eth_getStorageAt", 2)];
+const READS: [(&str, usize); 5] = [
+    ("eth_call", 1),
+    ("eth_estimateGas", 1),
+    ("eth_getBalance", 1),
+    ("eth_getCode", 1),
+    ("eth_getStorageAt", 2),
+];
 
 /// What the endpoint gets wrong.
 #[derive(Debug, Clone, Copy)]
