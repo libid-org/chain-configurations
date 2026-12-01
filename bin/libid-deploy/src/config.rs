@@ -1251,6 +1251,33 @@ google_platform_verifier = "{google}"
         keeper_cap_holds(714, "eden", "11500000000000000000");
     }
 
+    /// Every row off the four testnets is a mainnet: it names the keeper as its
+    /// one recipient, and its file may top up no other address. Break: set any
+    /// mainnet row's `recipient` to `None` or another address.
+    #[test]
+    fn every_mainnet_row_funds_the_keeper_alone() {
+        const TESTNETS: [u64; 4] = [11_155_111, 421_614, 3_735_928_814, 31_337];
+        for chain in FUNDED_CHAINS
+            .iter()
+            .filter(|c| !TESTNETS.contains(&c.chain_id))
+        {
+            assert_eq!(chain.recipient, Some(MAINNET_KEEPER), "{}", chain.network);
+            let text = with_funding("keeper", E2E_WALLET, "1").replace(
+                "chain_id = 31337",
+                &format!("chain_id = {}", chain.chain_id),
+            );
+            let err = refusal(&text);
+            assert!(
+                err.contains(&format!(
+                    "funding.keeper.address {E2E_WALLET} is not {MAINNET_KEEPER:#x}, the one \
+                     address the deployer funds on chain {chain}"
+                )),
+                "{}: {err}",
+                chain.network
+            );
+        }
+    }
+
     /// On a chain that names a recipient, any other address is refused, even
     /// within the cap: Avalanche funds only the keeper.
     #[test]
