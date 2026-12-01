@@ -35,7 +35,6 @@
 
 mod entry_point;
 mod funding;
-mod read_at;
 mod safes;
 mod splitter;
 
@@ -127,7 +126,6 @@ use crate::{
     },
     signer::SignerSource,
 };
-use read_at::ReadAt;
 
 /// A component an operator can explicitly upgrade. Every one is a UUPS
 /// proxy: the implementation is replaced and the entry address, its
@@ -337,14 +335,6 @@ pub struct Applier<'a> {
     /// deploys or rotates does not move the answer for the platform after
     /// it.
     circuits: BTreeMap<Circuit, Site>,
-}
-
-/// A contract the factory deployed under a name.
-struct Named {
-    address: Address,
-    /// Where to read it: the block that mined its deploy, or `latest` for
-    /// one an earlier run deployed.
-    at: ReadAt,
 }
 
 impl<'a> Applier<'a> {
@@ -1044,14 +1034,12 @@ impl<'a> Applier<'a> {
     /// single-use name.
     ///
     /// The returned address is verified to equal `predict_address(factory,
-    /// name)` — the whole point of the exercise. A deploy is read back at
-    /// the block that mined it ([`ReadAt::Mined`]): a load-balanced RPC may
-    /// answer `latest` from a node that has not seen that block yet.
+    /// name)` — the whole point of the exercise.
     async fn factory_deploy_named(
         &self,
         name: &str,
         creation_code: Bytes,
-    ) -> Result<Named> {
+    ) -> Result<Address> {
         let (factory, sender) = (self.factory, self.sender);
         let contract = LibidFactory::new(factory, &self.provider);
         let predicted = predict_address(factory, name);
@@ -1069,10 +1057,7 @@ impl<'a> Applier<'a> {
                      {predicted:#x} — the deterministic invariant is broken"
                 );
             }
-            return Ok(Named {
-                address: existing,
-                at: ReadAt::Latest,
-            });
+            return Ok(existing);
         }
 
         // `deploy` is sent as raw calldata: alloy's `sol!` reserves the
@@ -1081,34 +1066,25 @@ impl<'a> Applier<'a> {
             name: name.to_string(),
             creationCode: creation_code,
         };
-        let receipt = send_with_nonce_retry!(
+        send_with_nonce_retry!(
             RawCallBuilder::new_raw(&self.provider, Bytes::from(call.abi_encode()))
                 .to(factory),
             format!("factory deploy of {name}"),
             &self.provider,
             sender
         )?;
-        let at = ReadAt::of(&receipt);
-        let deployed = at
-            .read("factory deployedAt", |block| {
-                let read = contract.deployedAt(name.to_string()).block(block);
-                async move {
-                    read.call().await.map_err(|e| {
-                        anyhow!("factory deployedAt({name}) re-read failed: {e}")
-                    })
-                }
-            })
-            .await?;
+        let deployed = contract
+            .deployedAt(name.to_string())
+            .call()
+            .await
+            .map_err(|e| anyhow!("factory deployedAt({name}) re-read failed: {e}"))?;
         if deployed != predicted {
             bail!(
                 "factory deployed {name} at {deployed:#x} but predict says \
                  {predicted:#x} — the deterministic invariant is broken"
             );
         }
-        Ok(Named {
-            address: deployed,
-            at,
-        })
+        Ok(deployed)
     }
 
     /// Deploy `contract`'s implementation via plain CREATE (its address is
@@ -1129,7 +1105,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("factory deployedAt({name}) read failed: {e}"))?;
         if record != Address::ZERO {
-            return Ok(self.factory_deploy_named(name, Bytes::new()).await?.address);
+            return self.factory_deploy_named(name, Bytes::new()).await;
         }
 
         let implementation = deploy_contract_from(
@@ -1140,10 +1116,7 @@ impl<'a> Applier<'a> {
         )
         .await?;
         let creation_code = self.proxy_creation_code(implementation, init_data)?;
-        Ok(self
-            .factory_deploy_named(name, creation_code)
-            .await?
-            .address)
+        self.factory_deploy_named(name, creation_code).await
     }
 
     /// The circuit verifier for `circuit`: the one its Platform Verifiers
@@ -1158,10 +1131,7 @@ impl<'a> Applier<'a> {
         };
         if !self.code_present(address).await? {
             let creation_code = self.artifacts.bytecode(circuit.contract())?;
-            let deployed = self
-                .factory_deploy_named(&name, creation_code)
-                .await?
-                .address;
+            let deployed = self.factory_deploy_named(&name, creation_code).await?;
             tracing::info!(
                 circuit = circuit.name(),
                 %deployed,
