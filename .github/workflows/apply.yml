@@ -60,7 +60,7 @@ on:
         type: boolean
         default: false
       fund:
-        description: "Top up each [funding.<name>] address to its declared balance from the deployer (testnet files only). Runs a full apply: run plan first and fund only when it shows nothing but funding.* lines."
+        description: "Top up each [funding.<name>] address to its declared balance from the deployer. Runs a full apply: run plan first and fund only when it shows nothing but funding.* lines."
         type: boolean
         default: false
       source:
@@ -269,8 +269,19 @@ jobs:
           path: libid-contracts
           submodules: recursive
           persist-credentials: false
-      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+      - id: foundry_contracts
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         if: inputs.contracts_ref != ''
+        continue-on-error: true
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      # foundryup takes a status such as HTTP 618 on a release file as final, and
+      # GitHub serves the file again within minutes: one more install after a pause.
+      - name: Wait before installing Foundry again
+        if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
+        run: sleep 60
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       - name: Vendor the libid-contracts artifacts
@@ -316,7 +327,18 @@ jobs:
           aws-region: ${{ steps.cfg.outputs.aws_region }}
 
       # `cast` derives the deployer address from the KMS public key below.
+      - id: foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        continue-on-error: true
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      # foundryup takes a status such as HTTP 618 on a release file as final, and
+      # GitHub serves the file again within minutes: one more install after a pause.
+      - name: Wait before installing Foundry again
+        if: steps.foundry.outcome == 'failure'
+        run: sleep 60
       - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
 

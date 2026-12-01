@@ -50,7 +50,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # anvil for the integration tests.
+      - id: foundry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        continue-on-error: true
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+      # foundryup takes a status such as HTTP 618 on a release file as final, and
+      # GitHub serves the file again within minutes: one more install after a pause.
+      - name: Wait before installing Foundry again
+        if: steps.foundry.outcome == 'failure'
+        run: sleep 60
       - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+        if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
       - uses: dtolnay/rust-toolchain@7c8d7d138f5c09cef361f8214cf96882cd029cdb # nightly
