@@ -90,6 +90,8 @@ permissions:
 
 env:
   FOUNDRY_VERSION: v1.7.1
+  # foundry-toolchain's installer fetches foundryup's latest release unless this names one.
+  FOUNDRYUP_VERSION: 2.0.0
 
 jobs:
   # No environment, so a refused dispatch fails before a reviewer is asked to
@@ -319,14 +321,8 @@ jobs:
           ./libid-deploy --version
           echo "- libid-deploy built from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-      # ── AWS ────────────────────────────────────────────────────────────
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOYER_ROLE_ARN }}
-          aws-region: ${{ steps.cfg.outputs.aws_region }}
-
-      # `cast` derives the deployer address from the KMS public key below.
+      # `cast` derives the deployer address from the KMS public key below. It installs
+      # before the AWS credentials, so no installer code runs with them.
       - id: foundry
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         continue-on-error: true
@@ -341,6 +337,13 @@ jobs:
         if: steps.foundry.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
+
+      # ── AWS ────────────────────────────────────────────────────────────
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOYER_ROLE_ARN }}
+          aws-region: ${{ steps.cfg.outputs.aws_region }}
 
       # Proves the role can actually sign with this key, and prints the
       # address that will own the contracts. Doing this BEFORE any

@@ -36,6 +36,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   FOUNDRY_VERSION: v1.7.1
+  # foundry-toolchain's installer fetches foundryup's latest release unless this names one.
+  FOUNDRYUP_VERSION: 2.0.0
   RUST_VERSION: 1.97.1
   NIGHTLY: nightly-2026-08-10
 
