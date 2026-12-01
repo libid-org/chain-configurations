@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "libid-deploy"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "alloy",
  "anyhow",
