@@ -27,6 +27,8 @@ env:
   # Foundry provides `anvil` for the integration tests.
   FOUNDRY_VERSION: v1.7.1
   # foundry-toolchain's installer fetches foundryup's latest release unless this names one.
+  # foundryup also reads it as its `--install` default; the action passes `--install`
+  # for any FOUNDRY_VERSION but `stable`.
   FOUNDRYUP_VERSION: 2.0.0
   # Rust stable, pinned so a toolchain release cannot break CI mid-PR.
   RUST_VERSION: 1.97.1
