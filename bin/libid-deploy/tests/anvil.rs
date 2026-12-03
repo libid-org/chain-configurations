@@ -6,12 +6,13 @@
 //! whole cycle, because apply never rewrites it. Requires the `anvil`
 //! binary on PATH (foundry).
 //!
-//! Every anvil here starts with `--disable-default-create2-deployer`, so
-//! the tests prove the full bootstrap: keyless deployer install → factory
-//! at its predicted address, owned by the signer from genesis → every
-//! entry contract CREATE3-deployed at `predict_address(factory,
-//! name)` — exactly the addresses the file declared before the chain even
-//! existed.
+//! The declarative cycle and the network-invariance test start anvil with
+//! `--disable-default-create2-deployer`, so they prove the full bootstrap:
+//! keyless deployer install under `--fund` → factory at its predicted
+//! address, owned by the signer from genesis → every entry contract
+//! CREATE3-deployed at `predict_address(factory, name)` — exactly the
+//! addresses the file declared before the chain even existed. The rest run
+//! on anvil's predeployed deployer, as on every chain the stack runs on.
 
 mod skewed_rpc;
 
@@ -85,6 +86,7 @@ use libid_contracts::{
         predict_address,
         FactoryGenesis,
         CREATE2_DEPLOYER,
+        CREATE2_DEPLOYER_SIGNER,
     },
     Artifacts,
 };
@@ -149,11 +151,11 @@ const NOTARY_FEE_WEI: u64 = 1_000_000_000_000_000;
 // Anvil account #2, where the Notary Service sweeps its fees.
 const NOTARY_FEE_RECIPIENT: &str = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
 
-/// Anvil WITHOUT its predeployed CREATE2 deployer, so apply's install path
-/// is what puts it there. Default code-size limit on purpose: everything
-/// apply deploys, the ceremony circuits' ~18 KiB Honk verifiers included,
-/// fits under EIP-170, and a test that raised the limit would stop
-/// proving it.
+/// Anvil with its predeployed CREATE2 deployer, as on every chain the stack
+/// runs on, so a fresh apply needs no `--fund`. Default code-size limit on
+/// purpose: everything apply deploys, the ceremony circuits' ~18 KiB Honk
+/// verifiers included, fits under EIP-170, and a test that raised the limit
+/// would stop proving it.
 fn spawn_anvil() -> AnvilInstance {
     anvil_builder()
         .try_spawn()
@@ -161,7 +163,16 @@ fn spawn_anvil() -> AnvilInstance {
 }
 
 fn anvil_builder() -> Anvil {
-    Anvil::new().arg("--disable-default-create2-deployer")
+    Anvil::new()
+}
+
+/// Anvil WITHOUT its predeployed CREATE2 deployer, so apply's install
+/// path, under `--fund`, is what puts it there.
+fn spawn_bare_anvil() -> AnvilInstance {
+    anvil_builder()
+        .arg("--disable-default-create2-deployer")
+        .try_spawn()
+        .expect("anvil spawns (is foundry on PATH?)")
 }
 
 /// An `http://127.0.0.1:<port>` nothing listens on: the port is taken from
@@ -321,7 +332,7 @@ fn circuit_verifier_address(circuit: Circuit) -> Address {
 /// explicit upgrades stay green.
 #[tokio::test]
 async fn declarative_apply_cycle_never_touches_the_config() {
-    let anvil = spawn_anvil();
+    let anvil = spawn_bare_anvil();
     let dir = tempfile::tempdir().expect("tempdir");
     let path = prefilled_network_file(dir.path(), &anvil.endpoint());
     let before = std::fs::read(&path).expect("read config");
@@ -357,11 +368,12 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         "the refusal must name the flag that lifts it"
     );
 
-    // The fresh deploy itself.
+    // The fresh deploy itself; `--fund` pays the keyless deployer's install.
     let summary = apply_with(
         &path,
         apply::Options {
             confirm_fresh_deploy: true,
+            fund: true,
             ..Default::default()
         },
     )
@@ -841,7 +853,7 @@ async fn fresh_apply_addresses_are_network_invariant() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut instances = Vec::new();
     for index in 0..2u8 {
-        let anvil = spawn_anvil();
+        let anvil = spawn_bare_anvil();
         let sub = dir.path().join(format!("chain{index}"));
         std::fs::create_dir_all(&sub).expect("subdir");
         let path = prefilled_network_file(&sub, &anvil.endpoint());
@@ -849,6 +861,7 @@ async fn fresh_apply_addresses_are_network_invariant() {
             &path,
             apply::Options {
                 confirm_fresh_deploy: true,
+                fund: true,
                 ..Default::default()
             },
         )
@@ -2946,7 +2959,123 @@ async fn apply_without_fund_reports_the_shortfall_and_sends_nothing() {
     );
 }
 
-/// `apply --fund` over a file without `[funding]` is refused before
+/// A fresh apply on a chain that already holds the keyless CREATE2
+/// deployer, as every chain the stack runs on does, needs no `--fund` and
+/// sends its one-time signer nothing.
+#[tokio::test]
+async fn a_fresh_apply_over_an_installed_create2_deployer_needs_no_fund() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let signer_balance = provider.get_balance(CREATE2_DEPLOYER_SIGNER).await.unwrap();
+
+    let summary = apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    assert!(
+        summary
+            .deployed
+            .iter()
+            .any(|(c, _)| c == "contracts.factory"),
+        "{:?}",
+        summary.deployed
+    );
+    assert_eq!(
+        provider.get_balance(CREATE2_DEPLOYER_SIGNER).await.unwrap(),
+        signer_balance
+    );
+}
+
+/// Installing the keyless CREATE2 deployer pays its one-time signer from
+/// the deployer, so on a chain without it a fresh apply without `--fund` is
+/// refused before anything is sent.
+#[tokio::test]
+async fn a_fresh_apply_without_the_create2_deployer_refuses_without_fund() {
+    let anvil = spawn_bare_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let deployer_balance = provider.get_balance(deployer).await.unwrap();
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+
+    let err = Applier::connect(
+        &cfg,
+        &file_rpc(&cfg),
+        &signer,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await
+    .expect_err("the install's funding needs --fund")
+    .to_string();
+
+    assert!(err.contains("--fund"), "{err}");
+    assert_eq!(provider.get_transaction_count(deployer).await.unwrap(), 0);
+    assert_eq!(
+        provider.get_balance(deployer).await.unwrap(),
+        deployer_balance
+    );
+    assert_eq!(
+        provider.get_balance(CREATE2_DEPLOYER_SIGNER).await.unwrap(),
+        U256::ZERO
+    );
+    assert!(provider
+        .get_code_at(CREATE2_DEPLOYER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// `--fund` pays the keyless CREATE2 deployer's install on a chain without
+/// it, `[funding]` or not, and the fresh apply deploys the stack.
+#[tokio::test]
+async fn fund_installs_the_create2_deployer_on_a_file_without_funding() {
+    let anvil = spawn_bare_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+
+    let summary = apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            fund: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    assert!(!provider
+        .get_code_at(CREATE2_DEPLOYER)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        summary
+            .deployed
+            .iter()
+            .any(|(c, _)| c == "contracts.factory"),
+        "{:?}",
+        summary.deployed
+    );
+}
+
+/// `apply --fund` over a file without `[funding]`, on a chain that already
+/// holds the CREATE2 deployer, has nothing to fund and is refused before
 /// anything is sent: on a virgin chain the factory stays uninstalled.
 #[tokio::test]
 async fn apply_fund_without_a_funding_table_refuses_before_sending() {

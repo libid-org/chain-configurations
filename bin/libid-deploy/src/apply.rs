@@ -96,6 +96,8 @@ use libid_contracts::{
         ensure_create2_deployer,
         predict_address,
         FactoryGenesis,
+        CREATE2_DEPLOYER,
+        CREATE2_DEPLOYER_FUNDING_WEI,
     },
     landed::Landed,
     send_with_nonce_retry,
@@ -241,9 +243,12 @@ pub struct Options {
     /// factory present, apply converges incrementally without the flag.
     pub confirm_fresh_deploy: bool,
     /// Send each `[funding.<name>]` address below its target the
-    /// shortfall. Without it apply sends no top-up and reports each
-    /// shortfall; with it, a file that declares no `[funding]` is refused
-    /// before anything is sent.
+    /// shortfall, and on a chain without the keyless CREATE2 deployer, its
+    /// one-time signer the install's cost. Without it apply sends no
+    /// top-up, reports each shortfall, and refuses a chain without the
+    /// deployer before anything is sent; with it, a file that declares no
+    /// `[funding]` on a chain that has the deployer is refused before
+    /// anything is sent.
     pub fund: bool,
 }
 
@@ -410,9 +415,13 @@ impl<'a> Applier<'a> {
                 path.display()
             );
         }
-        if self.opts.fund && self.cfg.funding.is_empty() {
+        if self.opts.fund
+            && self.cfg.funding.is_empty()
+            && self.code_present(CREATE2_DEPLOYER).await?
+        {
             bail!(
-                "--fund given but {} declares no [funding] — nothing was sent",
+                "--fund given but {} declares no [funding] and the CREATE2 deployer \
+                 is installed, so there is nothing to fund — nothing was sent",
                 path.display()
             );
         }
@@ -526,6 +535,17 @@ impl<'a> Applier<'a> {
             );
         }
 
+        // Installing the keyless deployer pays its one-time signer from the
+        // deployer, so like every other transfer it waits for --fund.
+        if !self.opts.fund && !self.code_present(CREATE2_DEPLOYER).await? {
+            bail!(
+                "the canonical CREATE2 deployer {CREATE2_DEPLOYER:#x} has no code on \
+                 '{}' — installing it sends its keyless signer up to \
+                 {CREATE2_DEPLOYER_FUNDING_WEI} wei from the deployer. Re-run with \
+                 --fund to pay it; nothing was sent.",
+                self.cfg.network.name
+            );
+        }
         ensure_create2_deployer(&self.provider)
             .await
             .context("the canonical CREATE2 deployer is the onboarding gate")?;

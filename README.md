@@ -221,7 +221,8 @@ How apply gets there, in order:
 1. **Onboarding gate.** The keyless CREATE2 deployer
    (`0x4e59b4…956C`) must exist or be installable via its presigned
    pre-EIP-155 transaction (apply funds the one-time signer with exactly
-   0.01 native and broadcasts it). There is deliberately no fallback: a
+   0.01 native and broadcasts it, only under `--fund`: without it apply
+   refuses such a chain before sending anything). There is deliberately no fallback: a
    chain that rejects the transaction (EIP-155-only) or ships different
    CREATE2 semantics **cannot host the stack** and apply hard-errors.
 2. **Factory.** `FactoryGenesis::ensure` deploys the LibidFactory
@@ -399,8 +400,11 @@ fails earlier sends none.
 nothing but `funding.*` lines.
 
 Without `--fund` apply sends no top-up, and its summary lists each address
-below its target with the amount `--fund` would send. `--fund` on a file
-without `[funding]` is refused before anything is sent. `plan` prints one
+below its target with the amount `--fund` would send. `--fund` also pays
+the keyless CREATE2 deployer's install on a chain without it, so a fresh
+apply there takes both `--confirm-fresh-deploy` and `--fund`, `[funding]`
+or not. `--fund` on a file without `[funding]`, on a chain that has the
+deployer, is refused before anything is sent. `plan` prints one
 line per entry: `ok` at or above the target, `configure` with the amount
 `apply --fund` sends below it.
 
@@ -604,8 +608,10 @@ release` runs the Linux x86_64 asset of the tag its `release` input names.
 - `cargo +nightly fmt` only — stable rustfmt silently ignores the
   nightly-only options in `rustfmt.toml`.
 - `cargo clippy --all-targets --all-features -- -D warnings`
-- `cargo test` — the integration tests need `anvil` on PATH (spawned bare:
-  `--disable-default-create2-deployer`, proving the install path) and cover
+- `cargo test` — the integration tests need `anvil` on PATH (the
+  declarative cycle and the invariance test spawn it bare,
+  `--disable-default-create2-deployer`, proving the install path under
+  `--fund`) and cover
   the critical declarative cycle — pre-filled file → fresh apply on a
   virgin anvil lands everything AT the declared addresses → second apply is
   a no-op without any flag → the file is BYTE-IDENTICAL throughout — plus

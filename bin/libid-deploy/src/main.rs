@@ -108,9 +108,11 @@ enum Command {
         #[arg(long)]
         confirm_fresh_deploy: bool,
         /// Top up each `[funding.<name>]` address to its declared balance
-        /// from the deployer, after everything else converged. Without it
-        /// apply sends no top-up and reports each shortfall. Refused when
-        /// the file declares no `[funding]`.
+        /// from the deployer, after everything else converged, and pay the
+        /// keyless CREATE2 deployer's install on a chain without it.
+        /// Without it apply sends no top-up, reports each shortfall, and
+        /// refuses a chain without the deployer. Refused when the file
+        /// declares no `[funding]` and the chain has the deployer.
         #[arg(long)]
         fund: bool,
     },
