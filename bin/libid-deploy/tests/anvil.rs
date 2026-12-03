@@ -223,6 +223,8 @@ google_jwt_roots = "{roots}"
 x_platform_verifier = "{x}"
 github_platform_verifier = "{github}"
 google_platform_verifier = "{google}"
+telegram_jwt_roots = "{telegram_roots}"
+telegram_platform_verifier = "{telegram}"
 "#,
         notary_service = addr(names::NOTARY_SERVICE),
         pv = addr(names::CEREMONY_PROOF_VERIFIER),
@@ -232,6 +234,8 @@ google_platform_verifier = "{google}"
         x = addr(names::X_PLATFORM_VERIFIER),
         github = addr(names::GITHUB_PLATFORM_VERIFIER),
         google = addr(names::GOOGLE_PLATFORM_VERIFIER),
+        telegram_roots = addr(names::TELEGRAM_JWT_ROOTS),
+        telegram = addr(names::TELEGRAM_PLATFORM_VERIFIER),
     );
     std::fs::write(&path, body).expect("write network file");
     path
@@ -380,7 +384,6 @@ async fn declarative_apply_cycle_never_touches_the_config() {
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
-    let jwt_roots: Address = cfg.contracts.google_jwt_roots.get().unwrap();
 
     let service = NotaryService::new(notary_service, &provider);
     assert!(service
@@ -403,15 +406,22 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         proof_verifier
     );
 
-    let roots = GoogleJwtRoots::new(jwt_roots, &provider);
-    assert_eq!(roots.notaryService().call().await.unwrap(), notary_service);
-    assert_eq!(
-        roots.quoteRotation().call().await.unwrap(),
-        U256::from(NOTARY_FEE_WEI)
-    );
-    // The trust list starts empty, so it wants a rotation before any Google
-    // name can bind. That is a keeper's job, not apply's.
-    assert!(roots.needsRotation().call().await.unwrap());
+    for list in platforms::jwt_roots_lists() {
+        let address = cfg.contracts.address(list.contracts_key).unwrap();
+        let roots = GoogleJwtRoots::new(address, &provider);
+        assert_eq!(roots.notaryService().call().await.unwrap(), notary_service);
+        assert_eq!(
+            roots.quoteRotation().call().await.unwrap(),
+            U256::from(NOTARY_FEE_WEI)
+        );
+        // Each trust list starts empty, so it wants a rotation before any
+        // name of its platform can bind. That is a keeper's job, not apply's.
+        assert!(
+            roots.needsRotation().call().await.unwrap(),
+            "{}",
+            list.contract
+        );
+    }
 
     // Every launch platform can verify: one apply builds the circuit
     // verifiers, deploys a Platform Verifier on each and registers it, so the
@@ -492,7 +502,19 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         registry.proofVerifier().call().await.unwrap(),
         proof_verifier
     );
-    assert_eq!(roots.notaryService().call().await.unwrap(), notary_service);
+    for list in platforms::jwt_roots_lists() {
+        let address = cfg.contracts.address(list.contracts_key).unwrap();
+        assert_eq!(
+            GoogleJwtRoots::new(address, &provider)
+                .notaryService()
+                .call()
+                .await
+                .unwrap(),
+            notary_service,
+            "{} keeps its notary service through the upgrade",
+            list.contract
+        );
+    }
     assert_eq!(
         HandleEscrow::new(cfg.contracts.handle_escrow.get().unwrap(), &provider)
             .registry()
@@ -950,7 +972,6 @@ async fn platform_verifiers_deploy_wire_and_register() {
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
-    let jwt_roots: Address = cfg.contracts.google_jwt_roots.get().unwrap();
 
     let version_set = CeremonyProofVerifier::new(proof_verifier, &provider);
     let registry = IdentityRegistry::new(identity_registry, &provider);
@@ -996,14 +1017,15 @@ async fn platform_verifiers_deploy_wire_and_register() {
                 Address::ZERO
             );
         }
-        if platform.reads_jwt_roots() {
+        if platform.jwt_roots.is_some() {
+            // Each OIDC verifier reads its own platform's root list.
             assert_eq!(
                 GooglePlatformVerifier::new(proxy, &provider)
                     .jwtRoots()
                     .call()
                     .await
                     .unwrap(),
-                jwt_roots
+                cfg.contracts.jwt_roots_of(platform).unwrap()
             );
         }
 
@@ -1095,7 +1117,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
         );
         let jwt_roots_line =
             settled.status_of(&format!("contracts.{}.jwt_roots", platform.contracts_key));
-        if platform.reads_jwt_roots() {
+        if platform.jwt_roots.is_some() {
             assert_eq!(jwt_roots_line, Some(Status::Ok));
         } else {
             assert_eq!(

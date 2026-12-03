@@ -79,8 +79,8 @@ use libid_contracts::{
     bindings::{
         ceremony::{
             CeremonyProofVerifier,
-            GoogleJwtRoots,
             GooglePlatformVerifier,
+            JwtRoots,
             NotaryService,
             PlatformVerifierBase,
         },
@@ -117,6 +117,7 @@ use crate::{
     names,
     platforms::{
         self,
+        JwtRootsList,
         Platform,
         LAUNCH_VERIFIER_VERSION,
     },
@@ -143,6 +144,8 @@ pub enum Upgrade {
     HandleEscrow,
     /// The Google JWT root list — both key generations survive.
     GoogleJwtRoots,
+    /// The Telegram JWT root list.
+    TelegramJwtRoots,
     /// The `x/v1` Platform Verifier — its trust roots survive.
     /// Registration is not touched: the Proof Verifier points at the
     /// proxy, which does not move.
@@ -151,6 +154,8 @@ pub enum Upgrade {
     GitHubPlatformVerifier,
     /// The `google/v1` Platform Verifier.
     GooglePlatformVerifier,
+    /// The `telegram/v1` Platform Verifier.
+    TelegramPlatformVerifier,
 }
 
 impl Upgrade {
@@ -161,10 +166,12 @@ impl Upgrade {
             Self::ProofVerifier => "ceremony_proof_verifier",
             Self::IdentityRegistry => "identity_registry",
             Self::HandleEscrow => "handle_escrow",
-            Self::GoogleJwtRoots => "google_jwt_roots",
+            Self::GoogleJwtRoots => platforms::GOOGLE_JWT_ROOTS.contracts_key,
+            Self::TelegramJwtRoots => platforms::TELEGRAM_JWT_ROOTS.contracts_key,
             Self::XPlatformVerifier => platforms::X.contracts_key,
             Self::GitHubPlatformVerifier => platforms::GITHUB.contracts_key,
             Self::GooglePlatformVerifier => platforms::GOOGLE.contracts_key,
+            Self::TelegramPlatformVerifier => platforms::TELEGRAM.contracts_key,
         }
     }
 
@@ -175,10 +182,12 @@ impl Upgrade {
             Self::ProofVerifier => "CeremonyProofVerifier",
             Self::IdentityRegistry => "IdentityRegistry",
             Self::HandleEscrow => "HandleEscrow",
-            Self::GoogleJwtRoots => "GoogleJwtRoots",
+            Self::GoogleJwtRoots => platforms::GOOGLE_JWT_ROOTS.contract,
+            Self::TelegramJwtRoots => platforms::TELEGRAM_JWT_ROOTS.contract,
             Self::XPlatformVerifier => platforms::X.contract(),
             Self::GitHubPlatformVerifier => platforms::GITHUB.contract(),
             Self::GooglePlatformVerifier => platforms::GOOGLE.contract(),
+            Self::TelegramPlatformVerifier => platforms::TELEGRAM.contract(),
         }
     }
 
@@ -189,9 +198,11 @@ impl Upgrade {
         "identity-registry",
         "handle-escrow",
         "google-jwt-roots",
+        "telegram-jwt-roots",
         "x-platform-verifier",
         "github-platform-verifier",
         "google-platform-verifier",
+        "telegram-platform-verifier",
     ];
 }
 
@@ -203,9 +214,11 @@ impl fmt::Display for Upgrade {
             Self::IdentityRegistry => "identity-registry",
             Self::HandleEscrow => "handle-escrow",
             Self::GoogleJwtRoots => "google-jwt-roots",
+            Self::TelegramJwtRoots => "telegram-jwt-roots",
             Self::XPlatformVerifier => "x-platform-verifier",
             Self::GitHubPlatformVerifier => "github-platform-verifier",
             Self::GooglePlatformVerifier => "google-platform-verifier",
+            Self::TelegramPlatformVerifier => "telegram-platform-verifier",
         })
     }
 }
@@ -220,9 +233,11 @@ impl FromStr for Upgrade {
             "identity-registry" => Ok(Self::IdentityRegistry),
             "handle-escrow" => Ok(Self::HandleEscrow),
             "google-jwt-roots" => Ok(Self::GoogleJwtRoots),
+            "telegram-jwt-roots" => Ok(Self::TelegramJwtRoots),
             "x-platform-verifier" => Ok(Self::XPlatformVerifier),
             "github-platform-verifier" => Ok(Self::GitHubPlatformVerifier),
             "google-platform-verifier" => Ok(Self::GooglePlatformVerifier),
+            "telegram-platform-verifier" => Ok(Self::TelegramPlatformVerifier),
             other => bail!(
                 "unknown upgrade component '{other}' (expected {})",
                 Self::VALUES.join(", ")
@@ -435,7 +450,6 @@ impl<'a> Applier<'a> {
         let identity_registry_present =
             self.code_present(stack.identity_registry).await?;
         let handle_escrow_present = self.code_present(stack.handle_escrow).await?;
-        let jwt_roots_present = self.code_present(stack.jwt_roots).await?;
 
         // Does anything need `factory.deploy` (owner-gated)? Only then must
         // the apply signer own the factory: it does from genesis, unless an
@@ -443,9 +457,12 @@ impl<'a> Applier<'a> {
         let mut needs_factory_deploy = !(notary_service_present
             && proof_verifier_present
             && identity_registry_present
-            && handle_escrow_present
-            && jwt_roots_present);
+            && handle_escrow_present);
         needs_factory_deploy |= self.splitter_deploys(identity_registry_present).await?;
+        for list in platforms::jwt_roots_lists() {
+            let declared = self.cfg.contracts.address(list.contracts_key)?;
+            needs_factory_deploy |= !self.code_present(declared).await?;
+        }
         for platform in platforms::LAUNCH {
             let declared = self.cfg.contracts.address(platform.contracts_key)?;
             needs_factory_deploy |= !self.code_present(declared).await?;
@@ -469,7 +486,9 @@ impl<'a> Applier<'a> {
         self.identity_registry(identity_registry_present).await?;
         self.handle_escrow(handle_escrow_present).await?;
         self.referral_splitter().await?;
-        self.jwt_roots(jwt_roots_present).await?;
+        for list in platforms::jwt_roots_lists() {
+            self.jwt_roots(list).await?;
+        }
 
         // ── 6. A Platform Verifier per platform, on its circuit's verifier ─
         for platform in platforms::LAUNCH {
@@ -797,19 +816,16 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    /// Step 5, the Google JWT root list, beside the verifier it serves.
-    async fn jwt_roots(&mut self, present: bool) -> Result<()> {
-        let Stack {
-            jwt_roots,
-            notary_service,
-            ..
-        } = self.stack;
-        if !present {
+    /// Step 5, a JWT root list, beside the verifier it serves.
+    async fn jwt_roots(&mut self, list: &JwtRootsList) -> Result<()> {
+        let notary_service = self.stack.notary_service;
+        let jwt_roots = self.cfg.contracts.address(list.contracts_key)?;
+        if !self.code_present(jwt_roots).await? {
             let addr = self
                 .deploy_named_proxy(
-                    names::GOOGLE_JWT_ROOTS,
-                    "GoogleJwtRoots",
-                    GoogleJwtRoots::initializeCall {
+                    list.canonical_name,
+                    list.contract,
+                    JwtRoots::initializeCall {
                         owner_: self.sender,
                         notary_: notary_service,
                     }
@@ -819,36 +835,39 @@ impl<'a> Applier<'a> {
                 .await?;
             tracing::info!(
                 %addr,
-                name = names::GOOGLE_JWT_ROOTS,
-                "GoogleJwtRoots proxy deployed; the trust list starts EMPTY: point a \
-                 keeper at it, or every Google binding reverts"
+                name = list.canonical_name,
+                "{} proxy deployed; the trust list starts EMPTY: point a keeper at it, \
+                 or every binding of its platform reverts",
+                list.contract
             );
             debug_assert_eq!(addr, jwt_roots);
-            self.summary
-                .deployed
-                .push(("contracts.google_jwt_roots".into(), addr));
+            self.summary.deployed.push((list.component(), addr));
         }
 
-        self.upgrade_if_requested("google_jwt_roots", jwt_roots)
+        self.upgrade_if_requested(list.contracts_key, jwt_roots)
             .await?;
 
-        let roots = GoogleJwtRoots::new(jwt_roots, &self.provider);
-        let roots_notary = roots
-            .notaryService()
-            .call()
-            .await
-            .map_err(|e| anyhow!("GoogleJwtRoots.notaryService read failed: {e}"))?;
+        let roots = JwtRoots::new(jwt_roots, &self.provider);
+        let roots_notary =
+            roots.notaryService().call().await.map_err(|e| {
+                anyhow!("{}.notaryService read failed: {e}", list.contract)
+            })?;
         if roots_notary != notary_service {
             send_with_nonce_retry!(
                 roots.setNotaryService(notary_service),
-                "GoogleJwtRoots.setNotaryService",
+                format!("{}.setNotaryService", list.contract),
                 &self.provider,
                 self.sender
             )?;
-            tracing::info!(%notary_service, "GoogleJwtRoots verifies through the notary service");
-            self.summary
-                .configured
-                .push(format!("jwt roots -> notary service {notary_service:#x}"));
+            tracing::info!(
+                %notary_service,
+                "{} verifies through the notary service",
+                list.contract
+            );
+            self.summary.configured.push(format!(
+                "{} -> notary service {notary_service:#x}",
+                list.contracts_key
+            ));
         }
         Ok(())
     }
@@ -1166,7 +1185,7 @@ impl<'a> Applier<'a> {
                     self.sender,
                     self.stack.notary_service,
                     circuit,
-                    self.stack.jwt_roots,
+                    self.cfg.contracts.jwt_roots_of(platform)?,
                 )
                 .call()?;
             let deployed = self
@@ -1189,8 +1208,8 @@ impl<'a> Applier<'a> {
         self.upgrade_if_requested(platform.contracts_key, proxy)
             .await?;
         self.converge_trust_roots(platform, proxy, circuit).await?;
-        if platform.reads_jwt_roots() {
-            self.converge_jwt_roots(proxy).await?;
+        if let Some(list) = platform.jwt_roots {
+            self.converge_jwt_roots(platform, list, proxy).await?;
         }
         self.register_verifier(platform, proxy).await
     }
@@ -1254,28 +1273,41 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    /// The Google verifier reads its trusted moduli through the root list; a
-    /// drifted pointer is a verifier trusting a list nobody rotates.
-    async fn converge_jwt_roots(&mut self, proxy: Address) -> Result<()> {
-        let jwt_roots = self.stack.jwt_roots;
+    /// An OIDC verifier reads its trusted moduli through its root list; a
+    /// drifted pointer is a verifier trusting a list nobody rotates. The
+    /// `GooglePlatformVerifier` binding serves every OIDC verifier: their
+    /// `jwtRoots` and `setJwtRoots` share one signature (tested below).
+    async fn converge_jwt_roots(
+        &mut self,
+        platform: &Platform,
+        list: &JwtRootsList,
+        proxy: Address,
+    ) -> Result<()> {
+        let jwt_roots = self.cfg.contracts.address(list.contracts_key)?;
         let verifier = GooglePlatformVerifier::new(proxy, &self.provider);
         let wired =
             verifier.jwtRoots().call().await.map_err(|e| {
-                anyhow!("GooglePlatformVerifier.jwtRoots read failed: {e}")
+                anyhow!("{}.jwtRoots read failed: {e}", platform.contract())
             })?;
         if wired == jwt_roots {
             return Ok(());
         }
         send_with_nonce_retry!(
             verifier.setJwtRoots(jwt_roots),
-            "GooglePlatformVerifier.setJwtRoots",
+            format!("{}.setJwtRoots", platform.contract()),
             &self.provider,
             self.sender
         )?;
-        tracing::info!(%jwt_roots, "Google verifier reads roots from GoogleJwtRoots");
-        self.summary
-            .configured
-            .push(format!("google verifier -> jwt roots {jwt_roots:#x}"));
+        tracing::info!(
+            platform = platform.label,
+            %jwt_roots,
+            "verifier reads roots from {}",
+            list.contract
+        );
+        self.summary.configured.push(format!(
+            "{} verifier -> jwt roots {jwt_roots:#x}",
+            platform.label
+        ));
         Ok(())
     }
 

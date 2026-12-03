@@ -53,8 +53,8 @@ use libid_contracts::{
     bindings::{
         ceremony::{
             CeremonyProofVerifier,
-            GoogleJwtRoots,
             GooglePlatformVerifier,
+            JwtRoots,
             NotaryService,
             PlatformVerifierBase,
         },
@@ -81,6 +81,7 @@ use crate::{
     names,
     platforms::{
         self,
+        JwtRootsList,
         Platform,
         LAUNCH_VERIFIER_VERSION,
     },
@@ -322,11 +323,11 @@ impl Planner<'_> {
         }
         self.referral_splitter(stack, identity_registry_present)
             .await?;
-        if self
-            .code("contracts.google_jwt_roots", stack.jwt_roots)
-            .await?
-        {
-            self.jwt_roots(stack.jwt_roots, stack.notary_service).await;
+        for list in platforms::jwt_roots_lists() {
+            let address = self.cfg.contracts.address(list.contracts_key)?;
+            if self.code(&list.component(), address).await? {
+                self.jwt_roots(list, address, stack.notary_service).await;
+            }
         }
 
         // ── The ceremony circuit verifiers ───────────────────────────────
@@ -450,8 +451,13 @@ impl Planner<'_> {
 
     /// The Notary Service the root list pays, and whether it holds fresh
     /// keys.
-    async fn jwt_roots(&mut self, address: Address, notary_service: Address) {
-        let roots = GoogleJwtRoots::new(address, &self.provider);
+    async fn jwt_roots(
+        &mut self,
+        list: &'static JwtRootsList,
+        address: Address,
+        notary_service: Address,
+    ) {
+        let roots = JwtRoots::new(address, &self.provider);
         let on_chain = roots
             .notaryService()
             .call()
@@ -463,10 +469,11 @@ impl Planner<'_> {
             .await
             .map_err(|e| e.to_string());
         self.push(RootsNotaryService {
+            list,
             declared: notary_service,
             on_chain,
         });
-        self.push(RootsRotation { needed });
+        self.push(RootsRotation { list, needed });
     }
 
     /// Reads which circuit verifiers the Platform Verifiers use, a new one
@@ -531,7 +538,9 @@ impl Planner<'_> {
                 wired,
                 pinned,
             });
-            if platform.reads_jwt_roots() {
+            if let Some(list) = platform.jwt_roots {
+                // Every OIDC verifier shares GooglePlatformVerifier's
+                // `jwtRoots` signature.
                 let on_chain = GooglePlatformVerifier::new(proxy, &self.provider)
                     .jwtRoots()
                     .call()
@@ -539,7 +548,7 @@ impl Planner<'_> {
                     .map_err(|e| e.to_string());
                 self.push(VerifierJwtRoots {
                     platform,
-                    declared: self.cfg.contracts.stack()?.jwt_roots,
+                    declared: self.cfg.contracts.address(list.contracts_key)?,
                     on_chain,
                 });
             }

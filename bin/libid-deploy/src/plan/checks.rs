@@ -21,6 +21,7 @@ use crate::{
     },
     names::CanonicalContract,
     platforms::{
+        JwtRootsList,
         Platform,
         LAUNCH_VERIFIER_VERSION,
     },
@@ -293,6 +294,8 @@ impl From<EscrowRegistry> for Item {
 /// Whether the root list pays the declared Notary Service for each
 /// rotation.
 pub(crate) struct RootsNotaryService {
+    /// The root list.
+    pub(crate) list: &'static JwtRootsList,
     /// The declared Notary Service.
     pub(crate) declared: Address,
     /// `notaryService()`.
@@ -301,20 +304,19 @@ pub(crate) struct RootsNotaryService {
 
 impl From<RootsNotaryService> for Item {
     fn from(check: RootsNotaryService) -> Self {
+        let component = format!("{}.notary_service", check.list.contracts_key);
         let declared = check.declared;
         match check.on_chain {
-            Ok(addr) if addr == declared => Item::new(
-                "google_jwt_roots.notary_service",
-                Status::Ok,
-                format!("{addr:#x}"),
-            ),
+            Ok(addr) if addr == declared => {
+                Item::new(component, Status::Ok, format!("{addr:#x}"))
+            }
             Ok(addr) => Item::new(
-                "google_jwt_roots.notary_service",
+                component,
                 Status::Configure,
                 format!("points at {addr:#x}, file declares {declared:#x}"),
             ),
             Err(e) => Item::new(
-                "google_jwt_roots.notary_service",
+                component,
                 Status::Warn,
                 format!("notaryService read failed: {e}"),
             ),
@@ -322,8 +324,8 @@ impl From<RootsNotaryService> for Item {
     }
 }
 
-/// Whether the Google Platform Verifier reads its trusted moduli through
-/// the declared root list.
+/// Whether an OIDC Platform Verifier reads its trusted moduli through its
+/// declared root list.
 pub(crate) struct VerifierJwtRoots {
     /// The platform.
     pub(crate) platform: &'static Platform,
@@ -358,24 +360,25 @@ impl From<VerifierJwtRoots> for Item {
 /// Whether the root list holds fresh keys; it holds nothing until a keeper
 /// has landed a rotation.
 pub(crate) struct RootsRotation {
+    /// The root list.
+    pub(crate) list: &'static JwtRootsList,
     /// `needsRotation()`.
     pub(crate) needed: Answer<bool>,
 }
 
 impl From<RootsRotation> for Item {
     fn from(check: RootsRotation) -> Self {
+        let component = format!("{}.rotation", check.list.contracts_key);
         match check.needed {
             Ok(true) => Item::new(
-                "google_jwt_roots.rotation",
+                component,
                 Status::Warn,
-                "the trust list wants a rotation — every Google binding reverts \
-                 UntrustedModulus until a keeper lands one. Not apply's job",
+                "the trust list wants a rotation — every binding of its platform \
+                 reverts UntrustedModulus until a keeper lands one. Not apply's job",
             ),
-            Ok(false) => {
-                Item::new("google_jwt_roots.rotation", Status::Ok, "trusted and fresh")
-            }
+            Ok(false) => Item::new(component, Status::Ok, "trusted and fresh"),
             Err(e) => Item::new(
-                "google_jwt_roots.rotation",
+                component,
                 Status::Warn,
                 format!("needsRotation read failed: {e}"),
             ),
@@ -626,6 +629,8 @@ mod tests {
     use super::*;
     use crate::platforms::{
         GOOGLE,
+        TELEGRAM,
+        TELEGRAM_JWT_ROOTS,
         X,
     };
 
@@ -794,6 +799,34 @@ mod tests {
         assert_eq!(
             item.detail,
             format!("points at {OTHER:#x}, file declares {DECLARED:#x}")
+        );
+    }
+
+    /// Each root list's lines carry its own key, and Telegram's verifier is
+    /// checked against its own list.
+    #[test]
+    fn a_root_list_line_names_its_own_list() {
+        let rotation = Item::from(RootsRotation {
+            list: &TELEGRAM_JWT_ROOTS,
+            needed: Ok(true),
+        });
+        assert_eq!(rotation.component, "telegram_jwt_roots.rotation");
+        assert_eq!(rotation.status, Status::Warn);
+        let notary = Item::from(RootsNotaryService {
+            list: &TELEGRAM_JWT_ROOTS,
+            declared: DECLARED,
+            on_chain: Ok(OTHER),
+        });
+        assert_eq!(notary.component, "telegram_jwt_roots.notary_service");
+        assert_eq!(notary.status, Status::Configure);
+        let verifier = Item::from(VerifierJwtRoots {
+            platform: &TELEGRAM,
+            declared: DECLARED,
+            on_chain: Ok(DECLARED),
+        });
+        assert_eq!(
+            verifier.component,
+            "contracts.telegram_platform_verifier.jwt_roots"
         );
     }
 

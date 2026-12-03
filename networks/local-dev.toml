@@ -79,9 +79,11 @@ identity_registry = "0x155090a3a2dded2fbdf385bac8cffeb3a51a18ae"
 # through for life: no setter moves it.
 handle_escrow = "0xed2e993a615d8d6b28000034ac58fb6389fe038e"
 google_jwt_roots = "0x6d5bc82c9a8a6a05a9319c9e9d5fc43ff80552ac"
+telegram_jwt_roots = "0x3c2382c9e38f6808baf6630dcdc5d504bf614827"
 x_platform_verifier = "0x37be0160c6e2e2e089010d178c7be3ee27602628"
 github_platform_verifier = "0x1aafd47fb1e7c68a1c9afc19d06ccccd958cc4d6"
 google_platform_verifier = "0xfcb24d6491120569c91370dd8fa5441adb1d94ee"
+telegram_platform_verifier = "0x0e1bdbb8cf019601a3661a537ec53bc646b1033f"
 # The fee receiver of a bind, set up by [referral_splitter] below.
 referral_splitter = "0xdb87a06a28a5dce92eb19d6aaad886cd58e85af0"
 

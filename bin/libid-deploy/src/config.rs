@@ -44,6 +44,7 @@ use crate::{
         self,
         CanonicalContract,
     },
+    platforms::Platform,
     safes::{
         OwnerSet,
         Safe,
@@ -273,12 +274,16 @@ pub struct Contracts {
     /// The GoogleJwtRoots proxy. Starts EMPTY on-chain: point a keeper at
     /// it, or every Google binding reverts.
     pub google_jwt_roots: DeclaredAddress,
+    /// The TelegramJwtRoots proxy. Starts EMPTY on-chain, as Google's does.
+    pub telegram_jwt_roots: DeclaredAddress,
     /// The `x/v1` Platform Verifier proxy.
     pub x_platform_verifier: DeclaredAddress,
     /// The `github/v1` Platform Verifier proxy.
     pub github_platform_verifier: DeclaredAddress,
     /// The `google/v1` Platform Verifier proxy.
     pub google_platform_verifier: DeclaredAddress,
+    /// The `telegram/v1` Platform Verifier proxy.
+    pub telegram_platform_verifier: DeclaredAddress,
     /// The referral splitter, on a network that has one. It pays through
     /// `identity_registry` and `handle_escrow` for life.
     #[serde(default)]
@@ -295,9 +300,11 @@ impl Contracts {
             "identity_registry" => self.identity_registry,
             "handle_escrow" => self.handle_escrow,
             "google_jwt_roots" => self.google_jwt_roots,
+            "telegram_jwt_roots" => self.telegram_jwt_roots,
             "x_platform_verifier" => self.x_platform_verifier,
             "github_platform_verifier" => self.github_platform_verifier,
             "google_platform_verifier" => self.google_platform_verifier,
+            "telegram_platform_verifier" => self.telegram_platform_verifier,
             "referral_splitter" => self.referral_splitter,
             _ => return None,
         })
@@ -324,8 +331,15 @@ impl Contracts {
             proof_verifier: self.address("ceremony_proof_verifier")?,
             identity_registry: self.address("identity_registry")?,
             handle_escrow: self.address("handle_escrow")?,
-            jwt_roots: self.address("google_jwt_roots")?,
         })
+    }
+
+    /// The JWT root list `platform`'s verifier reads, or zero for a profile
+    /// that reads none.
+    pub fn jwt_roots_of(&self, platform: &Platform) -> Result<Address> {
+        platform
+            .jwt_roots
+            .map_or(Ok(Address::ZERO), |list| self.address(list.contracts_key))
     }
 }
 
@@ -409,8 +423,6 @@ pub struct Stack {
     pub identity_registry: Address,
     /// The handle escrow proxy.
     pub handle_escrow: Address,
-    /// The Google JWT root list proxy.
-    pub jwt_roots: Address,
 }
 
 /// A whole fee in basis points: the most `share_bps` can be.
@@ -776,6 +788,8 @@ google_jwt_roots = "{roots}"
 x_platform_verifier = "{x}"
 github_platform_verifier = "{github}"
 google_platform_verifier = "{google}"
+telegram_jwt_roots = "{telegram_roots}"
+telegram_platform_verifier = "{telegram}"
 "#,
             notary_service = addr(names::NOTARY_SERVICE),
             pv = addr(names::CEREMONY_PROOF_VERIFIER),
@@ -785,6 +799,8 @@ google_platform_verifier = "{google}"
             x = addr(names::X_PLATFORM_VERIFIER),
             github = addr(names::GITHUB_PLATFORM_VERIFIER),
             google = addr(names::GOOGLE_PLATFORM_VERIFIER),
+            telegram_roots = addr(names::TELEGRAM_JWT_ROOTS),
+            telegram = addr(names::TELEGRAM_PLATFORM_VERIFIER),
         )
     }
 

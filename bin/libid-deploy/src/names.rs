@@ -69,12 +69,16 @@ pub const IDENTITY_REGISTRY: &str = "libid.IdentityRegistry.2";
 pub const HANDLE_ESCROW: &str = "libid.HandleEscrow.4";
 /// The Google JWT root list proxy, read by the Google Platform Verifier.
 pub const GOOGLE_JWT_ROOTS: &str = "libid.GoogleJwtRoots";
+/// The Telegram JWT root list proxy, read by the Telegram Platform Verifier.
+pub const TELEGRAM_JWT_ROOTS: &str = "libid.TelegramJwtRoots";
 /// The `x/v1` Platform Verifier proxy.
 pub const X_PLATFORM_VERIFIER: &str = "libid.XPlatformVerifier.2";
 /// The `github/v1` Platform Verifier proxy.
 pub const GITHUB_PLATFORM_VERIFIER: &str = "libid.GitHubPlatformVerifier.2";
 /// The `google/v1` Platform Verifier proxy.
 pub const GOOGLE_PLATFORM_VERIFIER: &str = "libid.GooglePlatformVerifier.2";
+/// The `telegram/v1` Platform Verifier proxy.
+pub const TELEGRAM_PLATFORM_VERIFIER: &str = "libid.TelegramPlatformVerifier";
 /// The referral splitter: the fee receiver of a bind, which pays a
 /// referrer's handle its share through the handle escrow. Not a proxy:
 /// its registry and escrow are constructor arguments, so a new version is a
@@ -109,6 +113,11 @@ pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
         required: true,
     },
     CanonicalContract {
+        key: "telegram_jwt_roots",
+        name: TELEGRAM_JWT_ROOTS,
+        required: true,
+    },
+    CanonicalContract {
         key: "x_platform_verifier",
         name: X_PLATFORM_VERIFIER,
         required: true,
@@ -121,6 +130,11 @@ pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
     CanonicalContract {
         key: "google_platform_verifier",
         name: GOOGLE_PLATFORM_VERIFIER,
+        required: true,
+    },
+    CanonicalContract {
+        key: "telegram_platform_verifier",
+        name: TELEGRAM_PLATFORM_VERIFIER,
         required: true,
     },
     CanonicalContract {
@@ -157,19 +171,19 @@ pub fn render_address_table(genesis: FactoryGenesis) -> anyhow::Result<String> {
     );
     let _ = writeln!(
         out,
-        "  {:<34} {:<34} {CREATE2_DEPLOYER:#x}",
+        "  {:<38} {:<38} {CREATE2_DEPLOYER:#x}",
         "create2_deployer", "(keyless, Arachnid)"
     );
     let _ = writeln!(
         out,
-        "  {:<34} {:<34} {factory:#x}",
+        "  {:<38} {:<38} {factory:#x}",
         "contracts.factory", "(CREATE2, frozen init code)"
     );
     for c in CANONICAL_CONTRACTS {
         let addr = predict_address(factory, c.name);
         let _ = writeln!(
             out,
-            "  {:<34} {:<34} {addr:#x}",
+            "  {:<38} {:<38} {addr:#x}",
             format!("contracts.{}", c.key),
             c.name
         );
@@ -183,7 +197,7 @@ pub fn render_address_table(genesis: FactoryGenesis) -> anyhow::Result<String> {
         let addr = predict_address(factory, &name);
         let _ = writeln!(
             out,
-            "  {:<34} {:<34} {addr:#x}",
+            "  {:<38} {:<38} {addr:#x}",
             format!("circuits.{}", circuit.name()),
             name
         );

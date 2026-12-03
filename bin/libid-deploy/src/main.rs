@@ -93,8 +93,9 @@ enum Command {
         signer: Option<String>,
         /// Comma-separated components to explicitly upgrade:
         /// notary-service, proof-verifier, identity-registry, handle-escrow,
-        /// google-jwt-roots, x-platform-verifier,
-        /// github-platform-verifier, google-platform-verifier. Each is a
+        /// google-jwt-roots, telegram-jwt-roots, x-platform-verifier,
+        /// github-platform-verifier, google-platform-verifier,
+        /// telegram-platform-verifier. Each is a
         /// UUPS proxy; the entry address, its storage and its owner all
         /// survive.
         #[arg(long, value_delimiter = ',')]
