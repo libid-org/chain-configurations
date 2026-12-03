@@ -78,8 +78,8 @@ impl From<Create2Deployer> for Item {
                 "create2_deployer",
                 Status::Deploy,
                 format!(
-                    "{CREATE2_DEPLOYER:#x} has no code — apply would install it via the \
-                     keyless presigned transaction"
+                    "{CREATE2_DEPLOYER:#x} has no code — apply --fund would install it via \
+                     the keyless presigned transaction"
                 ),
             )
         }

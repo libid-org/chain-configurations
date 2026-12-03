@@ -16,8 +16,8 @@
 #     --rpc-url http://127.0.0.1:8545 --yes --confirm-fresh-deploy
 #
 # Anvil ships the CREATE2 deployer predeployed, so the factory bootstrap is
-# one transaction; start it with `--disable-default-create2-deployer` to
-# rehearse the keyless install path instead.
+# one transaction; start it with `--disable-default-create2-deployer`, and
+# apply with `--fund`, to rehearse the keyless install path instead.
 #
 # NOTHING HERE IS SECRET. The keys below are anvil's own deterministic test
 # accounts, printed by every anvil on startup and published in foundry's
