@@ -85,9 +85,12 @@ handle_escrow = "0xe7eb0c675b757c12b1312df652242b863624bfab"
 # the keeper hourly against this network too; the first tick has to be run
 # deliberately, right after this apply.
 google_jwt_roots = "0x4d9c43d4cf161452b7f66415fa492f4fc42ea583"
+# Deploys EMPTY too, for Telegram: its keeper rotation is a separate first tick.
+telegram_jwt_roots = "0x698c698779b69c686a6ad39cf6cc8e96cb4866ad"
 x_platform_verifier = "0x655be95a91a26b4ade476a8992ee25c98bb774a6"
 github_platform_verifier = "0x13cdf6d5666a42e0eb586809f46ce10e469d11f7"
 google_platform_verifier = "0x355143c93a645ae914b1315eb1b580072207e0f2"
+telegram_platform_verifier = "0x52f9e6927254f6247c81cebcde09bd499490210a"
 # The fee receiver of a bind, set up by [referral_splitter] below.
 referral_splitter = "0x7a1b71e0337dd42dfb15752374c87f39e8cbfcc9"
 

@@ -56,10 +56,11 @@ after the identity registry it resolves through:
    claimed by the holder the registry binds the handle to. `initialize`
    takes the registry's address and refuses one whose `nodeKeyed()` is not
    true. No setter moves the escrow to another registry afterwards.
-5. **GoogleJwtRoots** — the Google signing keys the `google/v1` Platform
-   Verifier trusts, verified through the Notary Service like any other
-   notarized session. It deploys **EMPTY**: point a keeper at it, or every
-   Google binding reverts `UntrustedModulus`.
+5. **GoogleJwtRoots** and **TelegramJwtRoots** — the signing keys the
+   `google/v1` and `telegram/v1` Platform Verifiers trust, verified through
+   the Notary Service like any other notarized session. Each deploys
+   **EMPTY**: point a keeper at it, or every binding of its platform reverts
+   `UntrustedModulus`.
 
 Then two steps `Deploy.s.sol` does not have:
 
@@ -68,15 +69,14 @@ Then two steps `Deploy.s.sol` does not have:
    factory under a CREATE3 name carrying the pinned circuits release,
    unless the Platform Verifiers already use one with the same code.
 7. **A Platform Verifier per platform** — `XPlatformVerifier`,
-   `GitHubPlatformVerifier`, `GooglePlatformVerifier` — deployed behind its
-   own CREATE3 proxy, initialized with `(owner, notary, honkVerifier)`
-   (Google: the JWT root list instead of a notary), and registered into the
+   `GitHubPlatformVerifier`, `GooglePlatformVerifier`,
+   `TelegramPlatformVerifier` — deployed behind its own CREATE3 proxy,
+   initialized with `(owner, notary, honkVerifier)` (Google and Telegram:
+   their own JWT root list instead of a notary), and registered into the
    Supported Version Set with
    `CeremonyProofVerifier.setVerifier(platformId, 1, verifier)`. Until that
    registration lands, `acceptsBindings` is false for the platform and
-   `bind` reverts `UnknownVersion`. `libid-contracts` also ships a Telegram
-   Platform Verifier, its circuit and its JWT root list; Telegram is not
-   launched here, so apply deploys none of them.
+   `bind` reverts `UnknownVersion`.
 
 Where a network declares one, the **ReferralSplitter** deploys right after
 the escrow. It is the fee receiver of a bind with or without a referral:
@@ -120,11 +120,11 @@ its verification key as code constants and exposes no getter, so the code
 hash is the only handle on which circuit a deployed verifier answers for.
 
 Apply deploys the verifier and checks its on-chain code hash against the
-vendored one (`circuit_codehash_at`) before wiring it. There are two
-circuits, not three: `oidc-google` proves the Google JWT, and
-`bearer-link` ties a token exchange to an identity for X and GitHub alike,
-because their statements are byte-identical — so both TLSNotary platforms
-pin one deployed verifier.
+vendored one (`circuit_codehash_at`) before wiring it. There are three
+circuits for four platforms: `oidc-google` proves the Google JWT,
+`oidc-telegram` the Telegram one, and `bearer-link` ties a token exchange
+to an identity for X and GitHub alike, because their statements are
+byte-identical — so both TLSNotary platforms pin one deployed verifier.
 
 A Platform Verifier whose verifier holds the vendored code keeps it,
 under whatever name it was deployed, so a circuits release that rebuilds
@@ -176,6 +176,8 @@ forever, on every network — names are frozen. The testnet table, deployer
 | `contracts.x_platform_verifier` | `libid.XPlatformVerifier.2` | `0x655be95a91a26b4ade476a8992ee25c98bb774a6` |
 | `contracts.github_platform_verifier` | `libid.GitHubPlatformVerifier.2` | `0x13cdf6d5666a42e0eb586809f46ce10e469d11f7` |
 | `contracts.google_platform_verifier` | `libid.GooglePlatformVerifier.2` | `0x355143c93a645ae914b1315eb1b580072207e0f2` |
+| `contracts.telegram_jwt_roots` | `libid.TelegramJwtRoots` | `0x698c698779b69c686a6ad39cf6cc8e96cb4866ad` |
+| `contracts.telegram_platform_verifier` | `libid.TelegramPlatformVerifier` | `0x52f9e6927254f6247c81cebcde09bd499490210a` |
 
 The mainnet table, deployer `0x7e00d33b5c571ca2b2879309c4846ddd80f4128e`
 (Ethereum, Arbitrum One, Base, BNB Smart Chain, Eden, Avalanche C-Chain, OP Mainnet,
@@ -193,6 +195,8 @@ Monad, Arc and Polygon PoS,
 | `contracts.x_platform_verifier` | `0xe9b6d548a070fcaa5b43344c0b495d982aaa9fc4` |
 | `contracts.github_platform_verifier` | `0x4f6d4a3486a00b260a1dd91f9dde6f333de6861f` |
 | `contracts.google_platform_verifier` | `0x731f3943879ccf40a21a7b84e9b7ec01776cb9cc` |
+| `contracts.telegram_jwt_roots` | `0x0fb0995d80d91c7d529ccacee0e8c9b68645e714` |
+| `contracts.telegram_platform_verifier` | `0xccfe178d593d8dd04920c36763ac7cc69999b9d4` |
 
 The circuit verifiers go through the same factory but are not in that
 table and not in any network file: their names carry the circuits release
@@ -207,6 +211,11 @@ verifiers in use are `libid-circuits` 0.7.1's, under its names;
 
 On mainnet they are `0xae0674895f5a8a63d2fa94a9e50f41152b9de50b` and
 `0xaa3e32ccd6bb0c497bf203deb3608eb986d3b571`.
+
+No chain has a Telegram verifier yet. The pinned circuits release puts
+`circuits.oidc-telegram` under `libid.circuits.oidc-telegram.0.9.0`: at
+`0x4a66bef7ee5f0de3cb5e342342b9c2ffe6ada1fb` on testnet and
+`0xd915ed9098a59dc3b1fa739733fa5f93406027e8` on mainnet.
 
 `plan --print-addresses` prints the canonical table and the addresses the
 pinned circuits release names, where a verifier deploys when no Platform
@@ -253,7 +262,7 @@ in the flow is the KMS key, which never leaves AWS.
 | `[aws]` | input | `region`, `kms_deployer` (key id / `alias/...` / ARN; the default signer) |
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
-| `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `referral_splitter` — on a network that has one, validated the same way |
+| `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `telegram_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier`, `telegram_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `referral_splitter` — on a network that has one, validated the same way |
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The constructor takes all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
@@ -482,8 +491,9 @@ endpoint — the plan's first line, the apply log, a prompt — names it by
 origin alone, scheme, host and port, so the key reaches no step summary.
 
 Upgrade components: `notary-service`, `proof-verifier`, `identity-registry`,
-`handle-escrow`, `google-jwt-roots`, `x-platform-verifier`,
-`github-platform-verifier`, `google-platform-verifier`. Each is a UUPS
+`handle-escrow`, `google-jwt-roots`, `telegram-jwt-roots`,
+`x-platform-verifier`, `github-platform-verifier`, `google-platform-verifier`,
+`telegram-platform-verifier`. Each is a UUPS
 `upgradeToAndCall`: the entry address, its storage and its owner all
 survive, so an upgrade never moves a canonical address and never disturbs
 a registration. Each upgrade runs inside its component's own step, before

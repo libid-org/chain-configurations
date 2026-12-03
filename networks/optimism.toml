@@ -77,8 +77,8 @@ fee_recipient = "0x757b1a49b38b31c1be0456bbd77ae7c9c9eff65d"
 # `handle_escrow` is initialized with `identity_registry` and resolves every
 # handle through it for life: no setter moves it.
 #
-# `google_jwt_roots` starts EMPTY on-chain — point a keeper at it, or every
-# Google binding reverts UntrustedModulus().
+# `google_jwt_roots` and `telegram_jwt_roots` start EMPTY on-chain — point a
+# keeper at each, or every binding of its platform reverts UntrustedModulus().
 [contracts]
 factory = "0x4ab4177683b8c3f40c487f9e765f77f0c5f5a023"
 notary_service = "0x4f624a90ae152e524b12258ce6aa9df6ed70ddfb"
@@ -86,9 +86,11 @@ ceremony_proof_verifier = "0xcfee504d5a290d72c52b9ffd61d54444d727233b"
 identity_registry = "0xf39343febda25caa8c3861954e33f8a0189d4fda"
 handle_escrow = "0xf2731ab2c9451a9191e0ef64d7fd5352068eb1b5"
 google_jwt_roots = "0xa2c959b2940bdb8f97af52401c1603000a3aa46b"
+telegram_jwt_roots = "0x0fb0995d80d91c7d529ccacee0e8c9b68645e714"
 x_platform_verifier = "0xe9b6d548a070fcaa5b43344c0b495d982aaa9fc4"
 github_platform_verifier = "0x4f6d4a3486a00b260a1dd91f9dde6f333de6861f"
 google_platform_verifier = "0x731f3943879ccf40a21a7b84e9b7ec01776cb9cc"
+telegram_platform_verifier = "0xccfe178d593d8dd04920c36763ac7cc69999b9d4"
 # The fee receiver of a bind, set up by [referral_splitter] below.
 referral_splitter = "0xc22bc309d7f2c7d921835d0cbfef02ebc84f7c98"
 

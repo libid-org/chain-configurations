@@ -36,10 +36,51 @@ use crate::{
 ///
 /// This is the Proof Verifier's routing slot for a platform — this chain's
 /// slot number, NOT the ceremony version baked into the verifier's code.
-/// The launch profiles are `x/v1`, `github/v1` and `google/v1`, so the
+/// The launch profiles are `x/v1`, `github/v1`, `google/v1` and
+/// `telegram/v1`, so the
 /// launch deployment takes slot one; a later profile is registered into a
 /// new slot by governance, which is a `setVerifier` call and not a deploy.
 pub const LAUNCH_VERIFIER_VERSION: u16 = 1;
+
+/// A JWT root list: the signing keys an OIDC profile's Platform Verifier
+/// trusts, from the notarized readings a keeper lands. It deploys EMPTY, and
+/// every binding of its platform reverts `UntrustedModulus` until the first
+/// rotation lands.
+#[derive(Debug, Clone, Copy)]
+pub struct JwtRootsList {
+    /// The `[contracts]` key holding its proxy address.
+    pub contracts_key: &'static str,
+    /// The canonical CREATE3 name of that proxy.
+    pub canonical_name: &'static str,
+    /// The compiled contract the proxy points at, which also labels its
+    /// calls in logs and errors.
+    pub contract: &'static str,
+    /// The `--upgrade` that replaces its implementation.
+    pub upgrade: Upgrade,
+}
+
+impl JwtRootsList {
+    /// The plan and summary name of its proxy.
+    pub fn component(&self) -> String {
+        format!("contracts.{}", self.contracts_key)
+    }
+}
+
+/// Google's JWT root list.
+pub const GOOGLE_JWT_ROOTS: JwtRootsList = JwtRootsList {
+    contracts_key: "google_jwt_roots",
+    canonical_name: names::GOOGLE_JWT_ROOTS,
+    contract: "GoogleJwtRoots",
+    upgrade: Upgrade::GoogleJwtRoots,
+};
+
+/// Telegram's JWT root list.
+pub const TELEGRAM_JWT_ROOTS: JwtRootsList = JwtRootsList {
+    contracts_key: "telegram_jwt_roots",
+    canonical_name: names::TELEGRAM_JWT_ROOTS,
+    contract: "TelegramJwtRoots",
+    upgrade: Upgrade::TelegramJwtRoots,
+};
 
 /// One launch platform.
 #[derive(Debug, Clone)]
@@ -59,6 +100,9 @@ pub struct Platform {
     pub verifier: PlatformVerifier,
     /// The `--upgrade` that replaces its Platform Verifier's implementation.
     pub upgrade: Upgrade,
+    /// The JWT root list its Platform Verifier reads trusted keys through,
+    /// for an OIDC profile.
+    pub jwt_roots: Option<&'static JwtRootsList>,
 }
 
 impl Platform {
@@ -82,12 +126,6 @@ impl Platform {
     /// The plan and summary name of its Platform Verifier proxy.
     pub fn component(&self) -> String {
         format!("contracts.{}", self.contracts_key)
-    }
-
-    /// Whether its Platform Verifier reads trusted keys through the Google
-    /// JWT root list.
-    pub fn reads_jwt_roots(&self) -> bool {
-        self.verifier == PlatformVerifier::Google
     }
 
     /// What the Platform Verifier initializes with, shaped by what the
@@ -129,6 +167,7 @@ pub const X: Platform = Platform {
     canonical_name: names::X_PLATFORM_VERIFIER,
     verifier: PlatformVerifier::X,
     upgrade: Upgrade::XPlatformVerifier,
+    jwt_roots: None,
 };
 
 /// GitHub.
@@ -139,6 +178,7 @@ pub const GITHUB: Platform = Platform {
     canonical_name: names::GITHUB_PLATFORM_VERIFIER,
     verifier: PlatformVerifier::GitHub,
     upgrade: Upgrade::GitHubPlatformVerifier,
+    jwt_roots: None,
 };
 
 /// Google.
@@ -149,17 +189,34 @@ pub const GOOGLE: Platform = Platform {
     canonical_name: names::GOOGLE_PLATFORM_VERIFIER,
     verifier: PlatformVerifier::Google,
     upgrade: Upgrade::GooglePlatformVerifier,
+    jwt_roots: Some(&GOOGLE_JWT_ROOTS),
+};
+
+/// Telegram.
+pub const TELEGRAM: Platform = Platform {
+    label: "Telegram",
+    key: platforms::PLATFORM_TELEGRAM_KEY,
+    contracts_key: "telegram_platform_verifier",
+    canonical_name: names::TELEGRAM_PLATFORM_VERIFIER,
+    verifier: PlatformVerifier::Telegram,
+    upgrade: Upgrade::TelegramPlatformVerifier,
+    jwt_roots: Some(&TELEGRAM_JWT_ROOTS),
 };
 
 /// The closed launch list, in deploy order. A platform outside it has no
 /// profile, and the ceremony contracts revert on one.
-pub const LAUNCH: &[Platform] = &[X, GITHUB, GOOGLE];
+pub const LAUNCH: &[Platform] = &[X, GITHUB, GOOGLE, TELEGRAM];
 
 /// The platforms `libid-contracts` ships a Platform Verifier for that this
 /// tool does not launch: no network file declares their contracts and
 /// apply deploys none of them. The registry knows their profiles, and
 /// accepts no binding for one until its verifier is registered.
-pub const NOT_LAUNCHED: &[PlatformVerifier] = &[PlatformVerifier::Telegram];
+pub const NOT_LAUNCHED: &[PlatformVerifier] = &[];
+
+/// The JWT root lists the launch platforms read, in deploy order.
+pub fn jwt_roots_lists() -> impl Iterator<Item = &'static JwtRootsList> {
+    LAUNCH.iter().filter_map(|platform| platform.jwt_roots)
+}
 
 /// The ceremony circuits the launch platforms prove under, in the crate's
 /// order: one verifier each, shared by the platforms of one circuit.
@@ -191,11 +248,18 @@ const _: () = {
     assert!(profiles::GITHUB.attestation_count() == 2);
     assert!(!GOOGLE.verifier.notarizes());
     assert!(profiles::GOOGLE.attestation_count() == 0);
+    assert!(!TELEGRAM.verifier.notarizes());
+    assert!(profiles::TELEGRAM.attestation_count() == 0);
+    // A profile that notarizes nothing reads its keys through a root list,
+    // and only such a profile does.
+    assert!(X.jwt_roots.is_none() && GITHUB.jwt_roots.is_none());
+    assert!(GOOGLE.jwt_roots.is_some() && TELEGRAM.jwt_roots.is_some());
     // Each platform pairs with the contract written for it, which answers
     // `platformId()` for that platform alone.
     assert!(matches!(X.verifier, PlatformVerifier::X));
     assert!(matches!(GITHUB.verifier, PlatformVerifier::GitHub));
     assert!(matches!(GOOGLE.verifier, PlatformVerifier::Google));
+    assert!(matches!(TELEGRAM.verifier, PlatformVerifier::Telegram));
     // The launch slot is the launch profile's own version. They are
     // different numbers for different jobs and happen to agree at launch;
     // a profile bump that left this behind would register a `v2` verifier
@@ -203,6 +267,7 @@ const _: () = {
     assert!(profiles::X.ceremony_version == LAUNCH_VERIFIER_VERSION);
     assert!(profiles::GITHUB.ceremony_version == LAUNCH_VERIFIER_VERSION);
     assert!(profiles::GOOGLE.ceremony_version == LAUNCH_VERIFIER_VERSION);
+    assert!(profiles::TELEGRAM.ceremony_version == LAUNCH_VERIFIER_VERSION);
     assert!(platforms::PLATFORMS.len() == LAUNCH.len() + NOT_LAUNCHED.len());
 };
 
@@ -220,6 +285,7 @@ mod tests {
         assert_eq!(platform_id(X.key), keccak256(b"x"));
         assert_eq!(platform_id(GITHUB.key), keccak256(b"github"));
         assert_eq!(platform_id(GOOGLE.key), keccak256(b"google"));
+        assert_eq!(platform_id(TELEGRAM.key), keccak256(b"telegram"));
         assert_ne!(platform_id(X.key), platform_id(GITHUB.key));
         for platform in LAUNCH {
             assert_eq!(platform.key, platform.verifier.platform());
@@ -247,19 +313,23 @@ mod tests {
             );
         }
         assert!(by_key("discord").is_none());
-        assert!(by_key("telegram").is_none());
     }
 
-    /// One circuit for both TLSNotary platforms, a separate one for
-    /// Google: the statement, not the platform, decides. A circuit only an
-    /// unlaunched platform proves under gets no verifier.
+    /// One circuit for both TLSNotary platforms, a separate one each for
+    /// Google and Telegram: the statement, not the platform, decides. A
+    /// circuit only an unlaunched platform proves under gets no verifier.
     #[test]
     fn the_circuits_follow_the_statements() {
         assert_eq!(X.circuit(), GITHUB.circuit());
         assert_ne!(X.circuit(), GOOGLE.circuit());
+        assert_ne!(GOOGLE.circuit(), TELEGRAM.circuit());
         assert_eq!(
             circuits().into_iter().collect::<Vec<_>>(),
-            [Circuit::BearerLink, Circuit::OidcGoogle]
+            [
+                Circuit::BearerLink,
+                Circuit::OidcGoogle,
+                Circuit::OidcTelegram
+            ]
         );
         for verifier in NOT_LAUNCHED {
             assert!(!circuits().contains(&verifier.circuit()));
@@ -280,6 +350,47 @@ mod tests {
                 platform.label
             );
             assert!(artifacts.bytecode(platform.contract()).is_ok());
+        }
+    }
+
+    /// Apply and plan reach every OIDC verifier's root list through the
+    /// `GooglePlatformVerifier` binding: Telegram's `jwtRoots` and
+    /// `setJwtRoots` carry the same selectors.
+    #[test]
+    fn every_oidc_verifier_shares_the_root_list_calls() {
+        use alloy::sol_types::SolCall;
+        use libid_contracts::bindings::ceremony::{
+            GooglePlatformVerifier as Google,
+            TelegramPlatformVerifier as Telegram,
+        };
+        assert_eq!(
+            Google::jwtRootsCall::SELECTOR,
+            Telegram::jwtRootsCall::SELECTOR
+        );
+        assert_eq!(
+            Google::setJwtRootsCall::SELECTOR,
+            Telegram::setJwtRootsCall::SELECTOR
+        );
+    }
+
+    /// Every JWT root list is a canonical contract with its own name and
+    /// `[contracts]` key, one per OIDC platform, and its implementation is
+    /// one the contracts crate embeds.
+    #[test]
+    fn every_jwt_root_list_is_canonical_and_embedded() {
+        let artifacts = Artifacts::embedded();
+        let lists: Vec<_> = jwt_roots_lists().map(|list| list.contracts_key).collect();
+        assert_eq!(lists, ["google_jwt_roots", "telegram_jwt_roots"]);
+        for list in jwt_roots_lists() {
+            assert_eq!(
+                names::canonical_name(list.contracts_key),
+                Some(list.canonical_name)
+            );
+            assert!(
+                artifacts.bytecode(list.contract).is_ok(),
+                "{}",
+                list.contract
+            );
         }
     }
 

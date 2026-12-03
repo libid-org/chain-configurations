@@ -421,7 +421,7 @@ pub fn render_address_table<'a>(
         let safe = Safe { name, deployer };
         let _ = writeln!(
             out,
-            "  {:<34} {:<34} {:#x}",
+            "  {:<38} {:<38} {:#x}",
             format!("safes.{name}"),
             "(Safe v1.4.1, deployer 1-of-1)",
             safe.address()
