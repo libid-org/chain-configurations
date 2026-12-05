@@ -48,7 +48,10 @@ deployer = "0xdaeb247f5a90c53f2d7a80a81f6cb6acb0d8b907"
 # trusted set when it is missing. Dropping an outgoing key is a separate
 # governance call on purpose: the service holds a SET so a rotation can overlap,
 # and which key to stop trusting is not something this file can say.
-notary = "0x569ae51d9c356f838c2811389a932b681cb6491c"
+# 0x569ae51d9c356f838c2811389a932b681cb6491c, testnet.notary.lib.id's key, stays trusted:
+# this names the SoftSpoken preview notary on Cloudflare (libid-org/notary v0.8.0-rc.1),
+# so apply adds it beside it. Name the old key again once the preview ends.
+notary = "0xe71cd14a3ff84d16995ec4f5d8e55a02b2de0618"
 
 # The operational owner the factory ends up with. Empty = the deployer, which
 # on this network IS the KMS genesis admin, so the default is exact.
