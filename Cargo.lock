@@ -3244,9 +3244,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libid-contracts"
-version = "0.24.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd98d536467fb7c5ca84ae531d8f9dcf5317c3b8914007fdcd155c8d02ff9cca"
+checksum = "676ca6ee6fcdda2fe6d7fc743b0001f563c1381d1c4c3c3a68935ed5418f1b90"
 dependencies = [
  "alloy",
  "include_dir",
@@ -3284,15 +3284,15 @@ dependencies = [
 
 [[package]]
 name = "libid-identity"
-version = "0.24.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3ad9505f355ca6f5df23ab7d376560600adf6d75995aadf54699311ca765ab2"
+checksum = "1d7476bd3a6cb799bda7c3722804bbe6f112dbae2bcc168fb21314a002ce1766"
 
 [[package]]
 name = "libid-profiles"
-version = "0.24.1"
+version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83d70624d7fc3b7da43c7473d0906115a90dea1e24f011968fc8de44b7bf2699"
+checksum = "3138ea3b7b7407bec2b44d923596ad224ad5887294144f47d18cbc04118e9620"
 
 [[package]]
 name = "libm"
