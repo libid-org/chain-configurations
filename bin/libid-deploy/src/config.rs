@@ -9,7 +9,10 @@
 //! time, never from config emptiness, and `apply` NEVER rewrites the file.
 
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     fmt,
     path::Path,
     str::FromStr,
@@ -28,9 +31,12 @@ use anyhow::{
     Context,
     Result,
 };
-use libid_contracts::factory::{
-    predict_address,
-    FactoryGenesis,
+use libid_contracts::{
+    circuits::Circuit,
+    factory::{
+        predict_address,
+        FactoryGenesis,
+    },
 };
 use serde::Deserialize;
 
@@ -44,7 +50,11 @@ use crate::{
         self,
         CanonicalContract,
     },
-    platforms::Platform,
+    platforms::{
+        self,
+        JwtRootsList,
+        Platform,
+    },
     safes::{
         OwnerSet,
         Safe,
@@ -274,7 +284,9 @@ pub struct Contracts {
     /// The GoogleJwtRoots proxy. Starts EMPTY on-chain: point a keeper at
     /// it, or every Google binding reverts.
     pub google_jwt_roots: DeclaredAddress,
-    /// The TelegramJwtRoots proxy. Starts EMPTY on-chain, as Google's does.
+    /// The TelegramJwtRoots proxy, on a network that launches Telegram.
+    /// Starts EMPTY on-chain, as Google's does.
+    #[serde(default)]
     pub telegram_jwt_roots: DeclaredAddress,
     /// The `x/v1` Platform Verifier proxy.
     pub x_platform_verifier: DeclaredAddress,
@@ -282,7 +294,9 @@ pub struct Contracts {
     pub github_platform_verifier: DeclaredAddress,
     /// The `google/v1` Platform Verifier proxy.
     pub google_platform_verifier: DeclaredAddress,
-    /// The `telegram/v1` Platform Verifier proxy.
+    /// The `telegram/v1` Platform Verifier proxy, on a network that launches
+    /// Telegram.
+    #[serde(default)]
     pub telegram_platform_verifier: DeclaredAddress,
     /// The referral splitter, on a network that has one. It pays through
     /// `identity_registry` and `handle_escrow` for life.
@@ -332,6 +346,55 @@ impl Contracts {
             identity_registry: self.address("identity_registry")?,
             handle_escrow: self.address("handle_escrow")?,
         })
+    }
+
+    /// The launch platforms this network launches, in deploy order: every
+    /// one, and a [`Platform::per_network`] one where the file declares its
+    /// Platform Verifier and root list. One declared without the other
+    /// refuses: a typo would otherwise drop the platform silently.
+    pub fn launched(&self) -> Result<Vec<&'static Platform>> {
+        let mut launched = Vec::new();
+        for platform in platforms::LAUNCH {
+            if !platform.per_network {
+                launched.push(platform);
+                continue;
+            }
+            let keys = std::iter::once(platform.contracts_key)
+                .chain(platform.jwt_roots.map(|list| list.contracts_key));
+            let (declared, missing): (Vec<_>, Vec<_>) = keys.partition(|key| {
+                self.declared(key).and_then(DeclaredAddress::get).is_some()
+            });
+            match (declared.as_slice(), missing.as_slice()) {
+                ([], _) => {}
+                (_, []) => launched.push(platform),
+                ([declared, ..], [missing, ..]) => bail!(
+                    "contracts.{declared} is declared but contracts.{missing} is not: \
+                     {} launches with both or neither",
+                    platform.label
+                ),
+            }
+        }
+        Ok(launched)
+    }
+
+    /// The JWT root lists of the platforms this network launches, in deploy
+    /// order.
+    pub fn jwt_roots_lists(&self) -> Result<Vec<&'static JwtRootsList>> {
+        Ok(self
+            .launched()?
+            .into_iter()
+            .filter_map(|platform| platform.jwt_roots)
+            .collect())
+    }
+
+    /// The ceremony circuits the platforms this network launches prove
+    /// under: one verifier each, shared by the platforms of one circuit.
+    pub fn circuits(&self) -> Result<BTreeSet<Circuit>> {
+        Ok(self
+            .launched()?
+            .into_iter()
+            .map(Platform::circuit)
+            .collect())
     }
 
     /// The JWT root list `platform`'s verifier reads, or zero for a profile
@@ -518,6 +581,9 @@ impl NetworkConfig {
         }
         self.validate_canonical_addresses()?;
         self.splitter()?;
+        self.contracts
+            .launched()
+            .map_err(|e| anyhow!("network {}: {e}", self.network.name))?;
         self.validate_safes()?;
         self.funding()?;
         Ok(())
@@ -886,6 +952,104 @@ telegram_platform_verifier = "{telegram}"
             )
         );
         assert_eq!(cfg.notary_service.fee().unwrap(), U256::from(1000));
+    }
+
+    /// `text` without the `[contracts]` lines of `keys`.
+    fn without(text: &str, keys: &[&str]) -> String {
+        text.lines()
+            .filter(|line| {
+                !keys
+                    .iter()
+                    .any(|key| line.starts_with(&format!("{key} = ")))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    const TELEGRAM_KEYS: [&str; 2] = ["telegram_platform_verifier", "telegram_jwt_roots"];
+
+    /// A network that declares no Telegram contract validates and launches
+    /// X, GitHub and Google alone: no Telegram Platform Verifier, root list
+    /// or circuit.
+    #[test]
+    fn a_network_without_telegram_launches_the_others_alone() {
+        let keys = |cfg: &NetworkConfig| -> Vec<&str> {
+            cfg.contracts
+                .launched()
+                .unwrap()
+                .iter()
+                .map(|platform| platform.key)
+                .collect()
+        };
+        let cfg: NetworkConfig =
+            toml::from_str(&without(&canonical_toml(), &TELEGRAM_KEYS)).unwrap();
+        cfg.validate().expect("validates without Telegram");
+        assert_eq!(keys(&cfg), ["x", "github", "google"]);
+        let lists: Vec<_> = cfg
+            .contracts
+            .jwt_roots_lists()
+            .unwrap()
+            .iter()
+            .map(|list| list.contracts_key)
+            .collect();
+        assert_eq!(lists, ["google_jwt_roots"]);
+        assert!(!cfg
+            .contracts
+            .circuits()
+            .unwrap()
+            .contains(&Circuit::OidcTelegram));
+
+        let cfg: NetworkConfig = toml::from_str(&canonical_toml()).unwrap();
+        assert_eq!(keys(&cfg), ["x", "github", "google", "telegram"]);
+        assert!(cfg
+            .contracts
+            .circuits()
+            .unwrap()
+            .contains(&Circuit::OidcTelegram));
+    }
+
+    /// One Telegram key without the other is refused, naming the network
+    /// and the key that is missing: a typo must not drop Telegram silently.
+    #[test]
+    fn one_telegram_key_without_the_other_is_refused() {
+        for (kept, missing) in [
+            (TELEGRAM_KEYS[0], TELEGRAM_KEYS[1]),
+            (TELEGRAM_KEYS[1], TELEGRAM_KEYS[0]),
+        ] {
+            let cfg: NetworkConfig =
+                toml::from_str(&without(&canonical_toml(), &[missing])).unwrap();
+            let err = cfg.validate().unwrap_err().to_string();
+            assert!(err.contains("network canonical-test"), "got: {err}");
+            assert!(
+                err.contains(&format!(
+                    "contracts.{kept} is declared but contracts.{missing} is not"
+                )),
+                "got: {err}"
+            );
+        }
+    }
+
+    /// Only Telegram is per network: a file missing any other platform's
+    /// Platform Verifier or root list is still refused.
+    #[test]
+    fn every_other_platforms_contracts_stay_required() {
+        for key in [
+            "x_platform_verifier",
+            "github_platform_verifier",
+            "google_platform_verifier",
+            "google_jwt_roots",
+        ] {
+            // A required key is refused as it parses, an emptied one as it
+            // validates.
+            let err = match toml::from_str::<NetworkConfig>(&without(
+                &canonical_toml(),
+                &[key],
+            )) {
+                Ok(cfg) => cfg.validate().unwrap_err().to_string(),
+                Err(e) => e.to_string(),
+            };
+            assert!(err.contains(key), "{key}: {err}");
+        }
     }
 
     /// A canonical key whose value differs from the prediction is a

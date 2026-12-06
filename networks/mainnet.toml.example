@@ -78,8 +78,8 @@ fee_recipient = ""
 # `handle_escrow` is initialized with `identity_registry` and resolves every
 # handle through it for life: no setter moves it.
 #
-# `google_jwt_roots` and `telegram_jwt_roots` start EMPTY on-chain — point a
-# keeper at each, or every binding of its platform reverts UntrustedModulus().
+# `google_jwt_roots` starts EMPTY on-chain — point a keeper at it, or every
+# Google binding reverts UntrustedModulus().
 [contracts]
 factory = "0x13089b18e7fdcdedde55f6b85451561a8b725825"
 notary_service = "0x278e8ba43e16e1d757fe77590edb759d85860483"
@@ -87,11 +87,9 @@ ceremony_proof_verifier = "0x145307aaf8dc22fb850aae44aea19628df20e9f6"
 identity_registry = "0x155090a3a2dded2fbdf385bac8cffeb3a51a18ae"
 handle_escrow = "0xed2e993a615d8d6b28000034ac58fb6389fe038e"
 google_jwt_roots = "0x6d5bc82c9a8a6a05a9319c9e9d5fc43ff80552ac"
-telegram_jwt_roots = "0x3c2382c9e38f6808baf6630dcdc5d504bf614827"
 x_platform_verifier = "0x37be0160c6e2e2e089010d178c7be3ee27602628"
 github_platform_verifier = "0x1aafd47fb1e7c68a1c9afc19d06ccccd958cc4d6"
 google_platform_verifier = "0xfcb24d6491120569c91370dd8fa5441adb1d94ee"
-telegram_platform_verifier = "0x0e1bdbb8cf019601a3661a537ec53bc646b1033f"
 
 # The ceremony circuit verifiers are NOT declared here. `libid-deploy`
 # carries them: `libid-contracts` embeds each circuit's bb-generated

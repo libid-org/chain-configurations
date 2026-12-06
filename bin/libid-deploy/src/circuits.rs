@@ -50,10 +50,7 @@ use libid_contracts::{
 
 use crate::{
     config::Contracts,
-    platforms::{
-        self,
-        Platform,
-    },
+    platforms::Platform,
 };
 
 /// The `libid-circuits` release the embedded verifiers came from, read
@@ -142,7 +139,12 @@ impl Verifiers<'_> {
     /// A Platform Verifier whose verifier cannot be read offers none; the
     /// read that converges it reports the failure.
     pub async fn site(&self, circuit: Circuit) -> Result<Site> {
-        for platform in platforms::LAUNCH.iter().filter(|p| p.circuit() == circuit) {
+        for platform in self
+            .contracts
+            .launched()?
+            .into_iter()
+            .filter(|p| p.circuit() == circuit)
+        {
             let proxy = self.contracts.address(platform.contracts_key)?;
             if self.code_hash(proxy).await?.is_none() {
                 continue;
