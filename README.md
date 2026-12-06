@@ -76,7 +76,11 @@ Then two steps `Deploy.s.sol` does not have:
    Supported Version Set with
    `CeremonyProofVerifier.setVerifier(platformId, 1, verifier)`. Until that
    registration lands, `acceptsBindings` is false for the platform and
-   `bind` reverts `UnknownVersion`.
+   `bind` reverts `UnknownVersion`. Telegram launches only on a network
+   whose file declares `telegram_platform_verifier` and
+   `telegram_jwt_roots`, today the testnets: elsewhere apply deploys no
+   Telegram verifier, root list or circuit verifier, and the registry
+   accepts no Telegram binding.
 
 Where a network declares one, the **ReferralSplitter** deploys right after
 the escrow. It is the fee receiver of a bind with or without a referral:
@@ -198,6 +202,9 @@ Monad, Arc and Polygon PoS,
 | `contracts.telegram_jwt_roots` | `0x0fb0995d80d91c7d529ccacee0e8c9b68645e714` |
 | `contracts.telegram_platform_verifier` | `0xccfe178d593d8dd04920c36763ac7cc69999b9d4` |
 
+No mainnet file declares the two Telegram keys yet; those are the addresses
+they take once one does.
+
 The circuit verifiers go through the same factory but are not in that
 table and not in any network file: their names carry the circuits release
 `libid-contracts` vendors, so a release with new code moves them. The
@@ -262,7 +269,7 @@ in the flow is the KMS key, which never leaves AWS.
 | `[aws]` | input | `region`, `kms_deployer` (key id / `alias/...` / ARN; the default signer) |
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
-| `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `telegram_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier`, `telegram_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `referral_splitter` — on a network that has one, validated the same way |
+| `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `telegram_jwt_roots` and `telegram_platform_verifier` — both or neither, on a network that launches Telegram, validated the same way; `referral_splitter` — on a network that has one, validated the same way |
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The constructor takes all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
@@ -493,7 +500,9 @@ origin alone, scheme, host and port, so the key reaches no step summary.
 Upgrade components: `notary-service`, `proof-verifier`, `identity-registry`,
 `handle-escrow`, `google-jwt-roots`, `telegram-jwt-roots`,
 `x-platform-verifier`, `github-platform-verifier`, `google-platform-verifier`,
-`telegram-platform-verifier`. Each is a UUPS
+`telegram-platform-verifier`; an upgrade of a contract the network does
+not declare, such as Telegram's on a mainnet file, is refused before
+anything is sent. Each is a UUPS
 `upgradeToAndCall`: the entry address, its storage and its owner all
 survive, so an upgrade never moves a canonical address and never disturbs
 a registration. Each upgrade runs inside its component's own step, before
