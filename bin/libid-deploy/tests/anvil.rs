@@ -406,7 +406,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         proof_verifier
     );
 
-    for list in platforms::jwt_roots_lists() {
+    for list in cfg.contracts.jwt_roots_lists().unwrap() {
         let address = cfg.contracts.address(list.contracts_key).unwrap();
         let roots = GoogleJwtRoots::new(address, &provider);
         assert_eq!(roots.notaryService().call().await.unwrap(), notary_service);
@@ -502,7 +502,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         registry.proofVerifier().call().await.unwrap(),
         proof_verifier
     );
-    for list in platforms::jwt_roots_lists() {
+    for list in cfg.contracts.jwt_roots_lists().unwrap() {
         let address = cfg.contracts.address(list.contracts_key).unwrap();
         assert_eq!(
             GoogleJwtRoots::new(address, &provider)
@@ -3201,5 +3201,99 @@ async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
     assert_eq!(
         provider.get_transaction_count(deployer).await.unwrap(),
         nonce
+    );
+}
+
+/// `write_network_file` without its Telegram lines: a network that does not
+/// launch Telegram, as no mainnet file does yet.
+fn write_network_file_without_telegram(dir: &Path, rpc: &str) -> PathBuf {
+    let path = write_network_file(dir, rpc);
+    let text = std::fs::read_to_string(&path).expect("read network file");
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.starts_with("telegram_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&path, kept).expect("write network file");
+    path
+}
+
+/// A network that declares no Telegram contract converges without one: a
+/// Telegram upgrade there is refused before anything is sent, then a fresh
+/// apply lands every declared contract and no Telegram Platform Verifier,
+/// root list or circuit verifier, and the plan after it names no Telegram
+/// line.
+#[tokio::test]
+async fn a_network_without_telegram_deploys_no_telegram_contract() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file_without_telegram(dir.path(), &anvil.endpoint());
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+
+    let err = Applier::connect(
+        &cfg,
+        &file_rpc(&cfg),
+        &signer,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            upgrades: vec![apply::Upgrade::TelegramPlatformVerifier],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await
+    .expect_err("the network declares no Telegram contract")
+    .to_string();
+    assert!(
+        err.contains(&format!(
+            "--upgrade names TelegramPlatformVerifier, but {} declares no \
+             contracts.telegram_platform_verifier — nothing was sent",
+            path.display()
+        )),
+        "{err}"
+    );
+    assert_eq!(provider.get_transaction_count(deployer).await.unwrap(), 0);
+
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_declared_and_present(&provider, &cfg).await;
+    let factory = factory_address();
+    for name in [names::TELEGRAM_PLATFORM_VERIFIER, names::TELEGRAM_JWT_ROOTS] {
+        let address = predict_address(factory, name);
+        assert!(
+            provider.get_code_at(address).await.unwrap().is_empty(),
+            "{name} has code at {address:#x}"
+        );
+    }
+    assert!(provider
+        .get_code_at(circuit_verifier_address(Circuit::OidcTelegram))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!provider
+        .get_code_at(circuit_verifier_address(Circuit::OidcGoogle))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let plan = Plan::build(&cfg, &file_rpc(&cfg))
+        .await
+        .expect("plan builds");
+    assert!(!plan.has_deploys(), "{}", plan.render());
+    assert!(
+        !plan.render().to_lowercase().contains("telegram"),
+        "{}",
+        plan.render()
     );
 }

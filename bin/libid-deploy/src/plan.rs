@@ -80,7 +80,6 @@ use crate::{
     entry_point,
     names,
     platforms::{
-        self,
         JwtRootsList,
         Platform,
         LAUNCH_VERIFIER_VERSION,
@@ -323,7 +322,7 @@ impl Planner<'_> {
         }
         self.referral_splitter(stack, identity_registry_present)
             .await?;
-        for list in platforms::jwt_roots_lists() {
+        for list in self.cfg.contracts.jwt_roots_lists()? {
             let address = self.cfg.contracts.address(list.contracts_key)?;
             if self.code(&list.component(), address).await? {
                 self.jwt_roots(list, address, stack.notary_service).await;
@@ -336,12 +335,12 @@ impl Planner<'_> {
         // carrying the pinned circuits release, known here before the chain
         // has anything on it.
         let mut verifiers: BTreeMap<Circuit, Address> = BTreeMap::new();
-        for circuit in platforms::circuits() {
+        for circuit in self.cfg.contracts.circuits()? {
             verifiers.insert(circuit, self.circuit(circuit).await?);
         }
 
         // ── The Platform Verifiers ───────────────────────────────────────
-        for platform in platforms::LAUNCH {
+        for platform in self.cfg.contracts.launched()? {
             let circuit = *verifiers
                 .get(&platform.circuit())
                 .ok_or_else(|| anyhow!("{} has no circuit plan", platform.label))?;

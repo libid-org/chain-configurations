@@ -103,6 +103,10 @@ pub struct Platform {
     /// The JWT root list its Platform Verifier reads trusted keys through,
     /// for an OIDC profile.
     pub jwt_roots: Option<&'static JwtRootsList>,
+    /// Whether it launches only on a network whose file declares its
+    /// contracts. Every other platform's contracts are required on every
+    /// network.
+    pub per_network: bool,
 }
 
 impl Platform {
@@ -168,6 +172,7 @@ pub const X: Platform = Platform {
     verifier: PlatformVerifier::X,
     upgrade: Upgrade::XPlatformVerifier,
     jwt_roots: None,
+    per_network: false,
 };
 
 /// GitHub.
@@ -179,6 +184,7 @@ pub const GITHUB: Platform = Platform {
     verifier: PlatformVerifier::GitHub,
     upgrade: Upgrade::GitHubPlatformVerifier,
     jwt_roots: None,
+    per_network: false,
 };
 
 /// Google.
@@ -190,6 +196,7 @@ pub const GOOGLE: Platform = Platform {
     verifier: PlatformVerifier::Google,
     upgrade: Upgrade::GooglePlatformVerifier,
     jwt_roots: Some(&GOOGLE_JWT_ROOTS),
+    per_network: false,
 };
 
 /// Telegram.
@@ -201,6 +208,7 @@ pub const TELEGRAM: Platform = Platform {
     verifier: PlatformVerifier::Telegram,
     upgrade: Upgrade::TelegramPlatformVerifier,
     jwt_roots: Some(&TELEGRAM_JWT_ROOTS),
+    per_network: true,
 };
 
 /// The closed launch list, in deploy order. A platform outside it has no
@@ -212,11 +220,6 @@ pub const LAUNCH: &[Platform] = &[X, GITHUB, GOOGLE, TELEGRAM];
 /// apply deploys none of them. The registry knows their profiles, and
 /// accepts no binding for one until its verifier is registered.
 pub const NOT_LAUNCHED: &[PlatformVerifier] = &[];
-
-/// The JWT root lists the launch platforms read, in deploy order.
-pub fn jwt_roots_lists() -> impl Iterator<Item = &'static JwtRootsList> {
-    LAUNCH.iter().filter_map(|platform| platform.jwt_roots)
-}
 
 /// The ceremony circuits the launch platforms prove under, in the crate's
 /// order: one verifier each, shared by the platforms of one circuit.
@@ -373,15 +376,38 @@ mod tests {
         );
     }
 
+    /// A per-network platform's contracts are optional canonical keys and
+    /// every other platform's are required, so a file missing Google's root
+    /// list is refused rather than launching without Google.
+    #[test]
+    fn only_a_per_network_platforms_contracts_are_optional() {
+        for platform in LAUNCH {
+            let keys = std::iter::once(platform.contracts_key)
+                .chain(platform.jwt_roots.map(|list| list.contracts_key));
+            for key in keys {
+                let contract = names::CANONICAL_CONTRACTS
+                    .iter()
+                    .find(|c| c.key == key)
+                    .unwrap_or_else(|| panic!("{key} is no canonical contract"));
+                assert_eq!(contract.required, !platform.per_network, "{key}");
+            }
+        }
+        const { assert!(TELEGRAM.per_network) };
+    }
+
     /// Every JWT root list is a canonical contract with its own name and
     /// `[contracts]` key, one per OIDC platform, and its implementation is
     /// one the contracts crate embeds.
     #[test]
     fn every_jwt_root_list_is_canonical_and_embedded() {
         let artifacts = Artifacts::embedded();
-        let lists: Vec<_> = jwt_roots_lists().map(|list| list.contracts_key).collect();
+        let lists: Vec<_> = LAUNCH
+            .iter()
+            .filter_map(|platform| platform.jwt_roots)
+            .map(|list| list.contracts_key)
+            .collect();
         assert_eq!(lists, ["google_jwt_roots", "telegram_jwt_roots"]);
-        for list in jwt_roots_lists() {
+        for list in LAUNCH.iter().filter_map(|platform| platform.jwt_roots) {
             assert_eq!(
                 names::canonical_name(list.contracts_key),
                 Some(list.canonical_name)

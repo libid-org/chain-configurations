@@ -110,6 +110,7 @@ use crate::{
         Wired,
     },
     config::{
+        DeclaredAddress,
         NetworkConfig,
         Stack,
     },
@@ -431,6 +432,25 @@ impl<'a> Applier<'a> {
                 path.display()
             );
         }
+        // An upgrade of a contract this network does not launch would run
+        // nowhere; refuse it before anything is sent.
+        for upgrade in &self.opts.upgrades {
+            let key = upgrade.contracts_key();
+            if self
+                .cfg
+                .contracts
+                .declared(key)
+                .and_then(DeclaredAddress::get)
+                .is_none()
+            {
+                bail!(
+                    "--upgrade names {}, but {} declares no contracts.{key} — \
+                     nothing was sent",
+                    upgrade.contract(),
+                    path.display()
+                );
+            }
+        }
 
         let notary_signer = self.cfg.accounts.notary_address()?;
         let notary_fee = self.cfg.notary_service.fee()?;
@@ -459,17 +479,17 @@ impl<'a> Applier<'a> {
             && identity_registry_present
             && handle_escrow_present);
         needs_factory_deploy |= self.splitter_deploys(identity_registry_present).await?;
-        for list in platforms::jwt_roots_lists() {
+        for list in self.cfg.contracts.jwt_roots_lists()? {
             let declared = self.cfg.contracts.address(list.contracts_key)?;
             needs_factory_deploy |= !self.code_present(declared).await?;
         }
-        for platform in platforms::LAUNCH {
+        for platform in self.cfg.contracts.launched()? {
             let declared = self.cfg.contracts.address(platform.contracts_key)?;
             needs_factory_deploy |= !self.code_present(declared).await?;
         }
         // A circuit verifier no Platform Verifier uses yet deploys through
         // the factory too, under a name carrying the pinned circuits release.
-        for circuit in platforms::circuits() {
+        for circuit in self.cfg.contracts.circuits()? {
             let site = self.verifiers().site(circuit).await?;
             if let Site::Named { address, .. } = site {
                 needs_factory_deploy |= !self.code_present(address).await?;
@@ -486,12 +506,12 @@ impl<'a> Applier<'a> {
         self.identity_registry(identity_registry_present).await?;
         self.handle_escrow(handle_escrow_present).await?;
         self.referral_splitter().await?;
-        for list in platforms::jwt_roots_lists() {
+        for list in self.cfg.contracts.jwt_roots_lists()? {
             self.jwt_roots(list).await?;
         }
 
         // ── 6. A Platform Verifier per platform, on its circuit's verifier ─
-        for platform in platforms::LAUNCH {
+        for platform in self.cfg.contracts.launched()? {
             self.platform_verifier(platform).await?;
         }
         self.check_accepts_bindings().await?;
@@ -877,7 +897,7 @@ impl<'a> Applier<'a> {
     async fn check_accepts_bindings(&self) -> Result<()> {
         let identity_registry = self.stack.identity_registry;
         let registry = IdentityRegistry::new(identity_registry, &self.provider);
-        for platform in platforms::LAUNCH {
+        for platform in self.cfg.contracts.launched()? {
             let accepts = registry
                 .acceptsBindings(platform.id())
                 .call()

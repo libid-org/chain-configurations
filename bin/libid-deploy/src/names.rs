@@ -115,7 +115,7 @@ pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
     CanonicalContract {
         key: "telegram_jwt_roots",
         name: TELEGRAM_JWT_ROOTS,
-        required: true,
+        required: false,
     },
     CanonicalContract {
         key: "x_platform_verifier",
@@ -135,7 +135,7 @@ pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
     CanonicalContract {
         key: "telegram_platform_verifier",
         name: TELEGRAM_PLATFORM_VERIFIER,
-        required: true,
+        required: false,
     },
     CanonicalContract {
         key: "referral_splitter",
