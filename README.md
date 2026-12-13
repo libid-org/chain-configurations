@@ -281,16 +281,21 @@ KMS key, which never leaves AWS.
 `max_fee_per_gas` is held against the fee apply's provider fills: alloy's
 estimator fills `maxFeePerGas` as 2 × the latest base fee + the priority fee
 (the median of the nonzero 20th-percentile rewards over the 10 blocks before).
-Each network's cap is at least twice that fill's peak over 30 days of blocks,
-read with `eth_feeHistory` or, where an endpoint serves no old history, with
+Each network's cap except ethereum's is at least twice that fill's peak over
+30 days of blocks, read with `eth_feeHistory` or, where an endpoint serves no old history, with
 hourly block headers plus the latest 1024 blocks' rewards. A run's gas fees
 are at most its gas × the cap; a fresh apply of the whole stack uses about
 42.6M gas on anvil. On OP Stack chains (base, optimism) each transaction also
 pays an L1 data fee, set by the node from L1 and not bounded by the cap.
 
+Ethereum's cap, 200 gwei, is below its 30-day peak fill of 212.57 gwei. So
+an ethereum send is refused while the base fee is above (200 - 0.045) / 2 =
+99.98 gwei, about 100. The run then exits non-zero with nothing sent for
+that transaction, and is re-run when fees are lower.
+
 | Network | 30-day peak fill (gwei) | `max_fee_per_gas` (gwei) |
 |---|---|---|
-| ethereum | 212.57 | 500 |
+| ethereum | 212.57 | 200 |
 | arbitrum | 0.129 | 1 |
 | base | 1.893 | 5 |
 | bsc | 0.05 | 1 |
