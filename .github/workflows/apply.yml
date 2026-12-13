@@ -39,8 +39,9 @@ name: Apply
 # deployer's, the guard also requires the tag's commit on main and verifies
 # the asset's provenance attestation: `release.yml` built those bytes from
 # that commit at that tag. A branch build, and a
-# `contracts_ref`, run only on a network whose file signs with the testnet
-# deployer key: the guard refuses them anywhere else.
+# `contracts_ref` (a commit on libid-contracts main), run only on a network
+# whose file signs with the testnet deployer key: the guard refuses them
+# anywhere else.
 
 on:
   workflow_dispatch:
@@ -80,7 +81,7 @@ on:
         type: string
         default: ""
       contracts_ref:
-        description: "With source: branch, a libid-contracts commit (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
+        description: "With source: branch, a commit on libid-contracts main (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
         type: string
         default: ""
 
@@ -198,15 +199,17 @@ jobs:
               [ -z "$RELEASE" ] || { echo "::error::release names a tag for source: release; leave it empty with source: branch"; exit 1; }
               [ -z "$CONTRACTS_REF" ] || [[ "$CONTRACTS_REF" =~ ^[0-9a-f]{40}$ ]] ||
                 { echo "::error::contracts_ref must be a full 40-hex commit SHA"; exit 1; }
-              # A commit libid-contracts holds: the head of one of its branches
-              # or a commit on its main. An unanswered lookup refuses too.
+              # Only a commit on libid-contracts main: main is that commit or
+              # ahead of it. GitHub also serves by sha a commit only a fork
+              # holds; it compares as behind or diverged, or not at all, and
+              # is refused, as is any lookup that does not answer.
               if [ -n "$CONTRACTS_REF" ]; then
                 contracts=libid-org/libid-contracts
-                heads=$(gh api "repos/$contracts/commits/$CONTRACTS_REF/branches-where-head" --jq length) || heads=0
-                on_main=$(gh api "repos/$contracts/compare/$CONTRACTS_REF...main" --jq .status) || on_main=unknown
-                [ "$heads" -gt 0 ] || [ "$on_main" = identical ] || [ "$on_main" = ahead ] ||
-                  { echo "::error::contracts_ref $CONTRACTS_REF is neither the head of a $contracts branch nor a commit on its main ($on_main)"; exit 1; }
-                echo "- contracts_ref \`$CONTRACTS_REF\`: a $contracts branch head or a commit on its main" >> "$GITHUB_STEP_SUMMARY"
+                on_main=$(gh api "repos/$contracts/compare/$CONTRACTS_REF...main" --jq .status) ||
+                  { echo "::error::cannot compare contracts_ref $CONTRACTS_REF with $contracts main"; exit 1; }
+                [ "$on_main" = identical ] || [ "$on_main" = ahead ] ||
+                  { echo "::error::contracts_ref $CONTRACTS_REF is not a commit on $contracts main ($on_main)"; exit 1; }
+                echo "- contracts_ref \`$CONTRACTS_REF\`: a commit on $contracts main" >> "$GITHUB_STEP_SUMMARY"
               fi
               ;;
           esac

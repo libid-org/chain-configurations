@@ -527,7 +527,7 @@ apply initiates it and, on anvil, completes it by impersonation.
    each `[funding.<name>]` address on a funded chain), `source`
    (`release` downloads the binary of the tag named in `release`; `branch`
    builds with cargo), `release` (with `release`: the tag, such as
-   `v0.23.0`), `contracts_ref` (with `branch`: a libid-contracts commit
+   `v0.23.0`), `contracts_ref` (with `branch`: a commit on libid-contracts main
    whose artifacts are built and vendored in the run, patched in for the
    crates.io crate).
 2. A `guard` job with no environment checks the inputs before any approval
