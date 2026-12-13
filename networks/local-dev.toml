@@ -30,6 +30,9 @@
 [network]
 name = "local-dev"
 chain_id = 31337
+# The most wei per gas `apply` pays: anvil's fills stay under 100 gwei, the
+# keyless CREATE2 install's own gas price.
+max_fee_per_gas = "100000000000"
 # The endpoint this file's own environment reaches: the compose service
 # name. Every other caller passes `--rpc-url` and this value is not read;
 # nothing else in the file depends on it.

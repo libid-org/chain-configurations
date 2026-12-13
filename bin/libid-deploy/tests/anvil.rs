@@ -148,6 +148,10 @@ const ANVIL_NOTARY: &str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
 // A Notary Fee that is not zero, so the fee path is exercised rather than
 // passing by default.
 const NOTARY_FEE_WEI: u64 = 1_000_000_000_000_000;
+// The fee cap of the anvil network files. Anvil starts its base fee at 1 gwei
+// and lowers it, but after the keyless CREATE2 install the median priority fee
+// alloy fills is half that install's 100 gwei: every fill stays under 100 gwei.
+const ANVIL_MAX_FEE_PER_GAS: u128 = 100_000_000_000;
 // Anvil account #2, where the Notary Service sweeps its fees.
 const NOTARY_FEE_RECIPIENT: &str = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
 
@@ -210,6 +214,7 @@ fn write_network_file(dir: &Path, rpc: &str) -> PathBuf {
 name = "anvil-local"
 chain_id = 31337
 rpc_url = "{rpc}"
+max_fee_per_gas = "{ANVIL_MAX_FEE_PER_GAS}"
 
 [aws]
 region = "eu-central-1"
@@ -3424,5 +3429,44 @@ async fn a_network_without_telegram_deploys_no_telegram_contract() {
         !plan.render().to_lowercase().contains("telegram"),
         "{}",
         plan.render()
+    );
+}
+
+/// An endpoint that quotes the base fee 1000 times over fills a fee far
+/// above the network's cap: apply refuses its first send, sends nothing and
+/// fails, naming the network, the cap and the fee but not the endpoint.
+#[tokio::test]
+async fn apply_sends_nothing_above_the_fee_cap_whatever_the_endpoint_quotes() {
+    let anvil = spawn_anvil();
+    let quoting = SkewedRpc::start(anvil.endpoint_url(), Skew::BaseFeeTimes(1_000)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), quoting.endpoint());
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let options = apply::Options {
+        confirm_fresh_deploy: true,
+        ..Default::default()
+    };
+    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, options)
+        .await
+        .expect("apply connects")
+        .run(&path)
+        .await
+        .expect_err("the first send is refused")
+        .to_string();
+    assert!(
+        err.contains("anvil-local: refusing to send a transaction at ")
+            && err.contains(&format!(
+                "above max_fee_per_gas {ANVIL_MAX_FEE_PER_GAS} wei — nothing was sent"
+            ))
+            && !err.contains(quoting.endpoint()),
+        "got: {err}"
+    );
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let owner: Address = ANVIL_OWNER.parse().expect("owner address");
+    assert_eq!(
+        provider.get_transaction_count(owner).await.expect("nonce"),
+        0,
+        "the deployer sent nothing"
     );
 }

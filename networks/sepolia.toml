@@ -27,6 +27,9 @@
 [network]
 name = "sepolia"
 chain_id = 11155111
+# The most wei per gas `apply` pays: at least twice this chain's 30-day peak
+# fill (2 x base fee + priority fee), see the README.
+max_fee_per_gas = "1000000000"
 
 [aws]
 region = "eu-central-1"

@@ -21,12 +21,15 @@ use alloy::{
         Provider,
         ProviderBuilder,
     },
-    rpc::json_rpc::{
-        ErrorPayload,
-        Id,
-        Response,
-        ResponsePayload,
-        RpcError,
+    rpc::{
+        json_rpc::{
+            ErrorPayload,
+            Id,
+            Response,
+            ResponsePayload,
+            RpcError,
+        },
+        types::FeeHistory,
     },
 };
 use http_body_util::{
@@ -77,6 +80,9 @@ pub enum Skew {
     /// found`, as Arbitrum's RPC answers for a block the backend serving the
     /// read has not seen yet.
     UnseenBlock(u32),
+    /// `eth_feeHistory` quotes every base fee this many times over, so a
+    /// fee filled from it is that many times what the chain charges.
+    BaseFeeTimes(u128),
 }
 
 /// The endpoint, serving until it is dropped.
@@ -219,14 +225,26 @@ impl Upstream {
         }
     }
 
-    /// The upstream's `result` for `method`, halved when it is the gas
-    /// estimate [`Skew::HalfGasEstimate`] gets wrong.
+    /// The upstream's `result` for `method`, as the skew answers it: the gas
+    /// estimate [`Skew::HalfGasEstimate`] halves, the base fees
+    /// [`Skew::BaseFeeTimes`] multiplies.
     fn skewed(&self, method: &str, result: Box<RawValue>) -> Box<RawValue> {
-        if !matches!(self.skew, Skew::HalfGasEstimate) || method != "eth_estimateGas" {
-            return result;
+        match (self.skew, method) {
+            (Skew::HalfGasEstimate, "eth_estimateGas") => {
+                let gas: U64 =
+                    serde_json::from_str(result.get()).expect("a gas estimate");
+                to_raw_value(&(gas / U64::from(2))).expect("gas serializes")
+            }
+            (Skew::BaseFeeTimes(times), "eth_feeHistory") => {
+                let mut history: FeeHistory =
+                    serde_json::from_str(result.get()).expect("a fee history");
+                for fee in &mut history.base_fee_per_gas {
+                    *fee *= times;
+                }
+                to_raw_value(&history).expect("fee history serializes")
+            }
+            _ => result,
         }
-        let gas: U64 = serde_json::from_str(result.get()).expect("a gas estimate");
-        to_raw_value(&(gas / U64::from(2))).expect("gas serializes")
     }
 }
 
