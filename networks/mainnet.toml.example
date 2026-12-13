@@ -1,6 +1,7 @@
-# Mainnet — TEMPLATE. Copy to <network>.toml and fill the INPUT keys (chain,
-# AWS, accounts, Notary Fee); the endpoint is the `RPC_URL` secret of the
-# GitHub environment named after the file, never this file. The address keys
+# Mainnet — TEMPLATE. Copy to <network>.toml and fill the INPUT keys (chain
+# and its public endpoint, AWS, accounts, Notary Fee); the endpoint an apply
+# uses is the `RPC_URL` secret of the GitHub environment named after the
+# file, never this file. The address keys
 # are ALREADY final:
 # every canonical contract deploys through the deterministic LibidFactory
 # via CREATE3, so its address is a pure function of its frozen name — the
@@ -21,6 +22,8 @@
 name = "mainnet"
 # The chain id `apply` refuses to run without matching on-chain.
 chain_id = 0
+# The chain's public endpoint with no key, which a plan reads through.
+rpc_url = ""
 # The most wei per gas `apply` pays, a decimal string. Set it above the chain's
 # 30-day peak fill (2 x base fee + priority fee) with room for a spike; apply
 # refuses any send above it, whatever the endpoint quotes.

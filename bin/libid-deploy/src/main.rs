@@ -34,11 +34,10 @@ struct Cli {
 /// a chain.
 #[derive(Args)]
 struct Rpc {
-    /// The JSON-RPC endpoint. A real network's file names none, so this is
-    /// where its endpoint comes from: the RPC_URL secret in the apply
-    /// workflow, a URL on a host. A file that names one (local-dev, its
-    /// compose service) is the default this wins over, e.g.
-    /// http://127.0.0.1:8545 for a bare anvil on the host. Only the
+    /// The JSON-RPC endpoint, over the file's `rpc_url`: the RPC_URL secret
+    /// in the apply workflow, a URL on a host, e.g. http://127.0.0.1:8545
+    /// for a bare anvil. The file's endpoint (a public one, or local-dev's
+    /// compose service) is the default this wins over. Only the
     /// transport changes: the declared chain id and every address stay the
     /// file's. An unusable value is an error, never a fallback.
     #[arg(long, value_name = "URL")]
@@ -137,8 +136,8 @@ async fn main() -> Result<()> {
         } => {
             let cfg = NetworkConfig::load(&network)?;
             let flag = rpc.rpc_url.as_deref();
-            // Offline without --check-rpc: a real network's file names no
-            // endpoint and still validates.
+            // Offline without --check-rpc: a file that names no endpoint
+            // still validates.
             let endpoint = RpcEndpoint::named(&cfg, flag)?.map_or_else(
                 || "none (the file names none and no --rpc-url was given)".to_string(),
                 |rpc| rpc.describe(),

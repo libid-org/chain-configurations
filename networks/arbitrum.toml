@@ -12,11 +12,12 @@
 #
 # HOW TO READ THIS FILE
 #
-# Every value here is public: contract addresses, accounts, the fee. The
-# endpoint is not here: it is the `RPC_URL` secret of the `arbitrum` GitHub
-# environment (`--rpc-url` on a host), whose required reviewers gate every
-# apply, admins included. The other secret in the flow is the KMS key, which
-# never leaves AWS.
+# Every value here is public: contract addresses, accounts, the fee, and
+# `rpc_url`, a public endpoint with no key that a plan reads the chain through.
+# An apply reads it through the `RPC_URL` secret of the `arbitrum` GitHub
+# environment instead (`--rpc-url` on a host), whose required reviewers gate
+# every apply, admins included. The other secret in the flow is the KMS key,
+# which never leaves AWS.
 #
 # INPUT keys describe what should exist: the accounts the contracts trust and the
 # Notary Fee. You edit these.
@@ -28,6 +29,7 @@
 [network]
 name = "arbitrum"
 chain_id = 42161
+rpc_url = "https://arb1.arbitrum.io/rpc"
 # The most wei per gas `apply` pays: at least twice this chain's 30-day peak
 # fill (2 x base fee + priority fee): README, "Fee cap".
 max_fee_per_gas = "1000000000"

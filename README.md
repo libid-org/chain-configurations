@@ -258,14 +258,15 @@ How apply gets there, in order:
 
 ## Config schema
 
-Every value in a network file is public: addresses, accounts, the fee.
-The endpoint is not in the file: it is the `RPC_URL` secret of the
-network's GitHub environment, or `--rpc-url` on a host. The other secret
-in the flow is the KMS key, which never leaves AWS.
+Every value in a network file is public: addresses, accounts, the fee,
+and `rpc_url`, a public endpoint with no key that a plan reads through.
+An apply's endpoint is the `RPC_URL` secret of the network's GitHub
+environment, or `--rpc-url` on a host. The other secret in the flow is the
+KMS key, which never leaves AWS.
 
 | Section | Kind | Contents |
 |---|---|---|
-| `[network]` | input | `name`, `chain_id` (apply refuses a mismatch, whichever endpoint answers); `max_fee_per_gas`, a wei string: apply refuses to send a signed transaction whose `maxFeePerGas`, or legacy `gasPrice`, is above it, whatever the endpoint quotes, so no send pays more per gas than the cap (the CREATE2 deployer's presigned install keeps its fixed 100 gwei, paid from the fixed transfer to its keyless signer), and on OP Stack chains (base, optimism) each transaction's L1 data fee comes on top, unbounded by it ([Fee cap](#fee-cap)); `rpc_url` only where the environment's endpoint is no secret (`local-dev`'s compose service) — a real network's file names none, and `--rpc-url` supplies it |
+| `[network]` | input | `name`, `chain_id` (apply refuses a mismatch, whichever endpoint answers); `rpc_url`, the endpoint read when no `--rpc-url` is given: a real network's file names a public one with no key, which a plan reads through, and the apply job overrides it with its environment's `RPC_URL` secret; `local-dev` names its compose service; `max_fee_per_gas`, a wei string: apply refuses to send a signed transaction whose `maxFeePerGas`, or legacy `gasPrice`, is above it, whatever the endpoint quotes, so no send pays more per gas than the cap (the CREATE2 deployer's presigned install keeps its fixed 100 gwei, paid from the fixed transfer to its keyless signer), and on OP Stack chains (base, optimism) each transaction's L1 data fee comes on top, unbounded by it ([Fee cap](#fee-cap)) |
 | `[aws]` | input | `region`, `kms_deployer` (key id / `alias/...` / ARN; the default signer) |
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
@@ -507,13 +508,11 @@ key, anything else goes to AWS KMS (region/credentials from the ambient AWS
 environment). An all-hex value of the wrong length is rejected as a mangled
 key rather than shipped to AWS.
 
-Every command that contacts a chain takes `--rpc-url <URL>`, and for a
-real network that is where the endpoint comes from: its file names none,
-because where a node listens is a property of the caller's environment,
-not of the network, and a provider's endpoint carries a key. A file may
-name the endpoint its own environment reaches — `local-dev` names its
-compose service — and then the flag, for a caller somewhere else, wins
-outright with the file as the default. Only the transport moves: the
+Every command that contacts a chain takes `--rpc-url <URL>`, which wins
+outright over the file's `rpc_url`. A real network's file names a public
+endpoint with no key, which a plan reads through; an apply passes a
+provider's endpoint, which carries a key, as `--rpc-url`. `local-dev`
+names its compose service, and a caller somewhere else passes the flag. Only the transport moves: the
 declared chain id is still enforced against whatever answers, every
 address is still the file's, and the file is still never rewritten. A
 value that does not parse or does not answer is an error, never a
@@ -573,23 +572,30 @@ apply initiates it and, on anvil, completes it by impersonation.
    requires the tag's commit on main and runs `gh attestation verify` on the
    asset, refusing it unless `release.yml` attested it from a commit on main
    at the tag.
-3. Assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region parsed
-   from the network file.
-4. KMS preflight before any transaction: `describe-key` must report an
-   enabled `ECC_SECG_P256K1`/`SIGN_VERIFY` key, the deployer address is
-   derived from `get-public-key` via `cast keccak`, and its balance must be
-   nonzero.
-5. Runs `plan` always; `apply` only when `mode: apply`. Both render into
-   the step summary.
+   The guard also refuses `mode: apply` from any ref but main.
+3. A `plan` job, always, with no environment, no AWS role and no secret:
+   it validates the file against the chain id its public `rpc_url` reports
+   and runs `plan` through that endpoint, so a dispatch from any branch can
+   plan any network. The plan renders into the step summary.
+4. With `mode: apply`, from main, an `apply` job in the network's
+   environment assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region
+   parsed from the network file; the role trusts this workflow on main
+   alone.
+5. KMS preflight before any transaction: `describe-key` must report an
+   enabled `ECC_SECG_P256K1`/`SIGN_VERIFY` key, the address derived from
+   `get-public-key` via `cast keccak` must equal `accounts.deployer`, the
+   address the plan read, and its balance must be nonzero. Then `apply`
+   runs through the environment's `RPC_URL` secret and renders into the
+   step summary.
 6. There is **no write-back and no PR step**: the file already declares
    every canonical address, so an apply discovers nothing to record — a
    post-apply check fails the job if the working tree changed at all. The
    permissions are read-only on repo contents accordingly.
 
 One apply per network at a time (`concurrency`, no cancel-in-progress:
-a half-applied upgrade is worse than a queued one). The job runs in the
-GitHub **environment named after the network**, so production networks can
-demand reviewers.
+a half-applied upgrade is worse than a queued one). The apply job runs in
+the GitHub **environment named after the network**, so production networks
+can demand reviewers.
 
 ## Local development chain
 
@@ -633,9 +639,10 @@ Copy `networks/mainnet.toml.example`, fill the input keys (chain, AWS,
 accounts, Notary Fee), regenerate `[contracts]` for the file's deployer with
 `plan --network <file> --print-addresses` (the template's table is anvil
 #0's), add the name to the
-`network` choice list in `apply.yml`, and create the GitHub environment of
-that name with an `RPC_URL` secret holding its endpoint: the file names
-none. Run the workflow with `mode: plan` first. The first apply on a
+`network` choice list in `apply.yml`, name the chain's public endpoint
+with no key as `rpc_url`, and create the GitHub environment of that name
+with an `RPC_URL` secret holding the endpoint applies use. Run the workflow
+with `mode: plan` first. The first apply on a
 virgin network needs `confirm_fresh_deploy`.
 
 ## Release process

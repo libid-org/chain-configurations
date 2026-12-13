@@ -36,7 +36,7 @@ fn validate(file: &Path, args: &[&str]) -> Output {
 }
 
 /// `validate` contacts no chain without `--check-rpc`, so every committed
-/// file passes with no `--rpc-url`: a real network's names no endpoint.
+/// file passes offline, whatever endpoint it names.
 #[test]
 fn every_committed_network_file_validates_offline() {
     let files = committed_network_files();
@@ -64,8 +64,19 @@ fn every_committed_network_file_validates_offline() {
 fn check_rpc_needs_an_endpoint() {
     let sepolia =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../networks/sepolia.toml");
+    let text = std::fs::read_to_string(&sepolia).expect("sepolia.toml is readable");
+    let unnamed: String = text
+        .lines()
+        .filter(|line| !line.starts_with("rpc_url = "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(unnamed, text, "sepolia names an rpc_url");
 
-    let output = validate(&sepolia, &["--check-rpc"]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("sepolia.toml");
+    std::fs::write(&file, unnamed).expect("write the file without an endpoint");
+
+    let output = validate(&file, &["--check-rpc"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("no endpoint for 'sepolia'"), "{stderr}");
