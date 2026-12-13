@@ -198,6 +198,16 @@ jobs:
               [ -z "$RELEASE" ] || { echo "::error::release names a tag for source: release; leave it empty with source: branch"; exit 1; }
               [ -z "$CONTRACTS_REF" ] || [[ "$CONTRACTS_REF" =~ ^[0-9a-f]{40}$ ]] ||
                 { echo "::error::contracts_ref must be a full 40-hex commit SHA"; exit 1; }
+              # A commit libid-contracts holds: the head of one of its branches
+              # or a commit on its main. An unanswered lookup refuses too.
+              if [ -n "$CONTRACTS_REF" ]; then
+                contracts=libid-org/libid-contracts
+                heads=$(gh api "repos/$contracts/commits/$CONTRACTS_REF/branches-where-head" --jq length) || heads=0
+                on_main=$(gh api "repos/$contracts/compare/$CONTRACTS_REF...main" --jq .status) || on_main=unknown
+                [ "$heads" -gt 0 ] || [ "$on_main" = identical ] || [ "$on_main" = ahead ] ||
+                  { echo "::error::contracts_ref $CONTRACTS_REF is neither the head of a $contracts branch nor a commit on its main ($on_main)"; exit 1; }
+                echo "- contracts_ref \`$CONTRACTS_REF\`: a $contracts branch head or a commit on its main" >> "$GITHUB_STEP_SUMMARY"
+              fi
               ;;
           esac
           echo "$NETWORK signs with $key; source: $SOURCE${RELEASE:+ $RELEASE}${CONTRACTS_REF:+, contracts $CONTRACTS_REF}"
