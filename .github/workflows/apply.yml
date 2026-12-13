@@ -39,8 +39,9 @@ name: Apply
 # deployer's, the guard also requires the tag's commit on main and verifies
 # the asset's provenance attestation: `release.yml` built those bytes from
 # that commit at that tag. A branch build, and a
-# `contracts_ref`, run only on a network whose file signs with the testnet
-# deployer key: the guard refuses them anywhere else.
+# `contracts_ref` (a commit on libid-contracts main), run only on a network
+# whose file signs with the testnet deployer key: the guard refuses them
+# anywhere else.
 
 on:
   workflow_dispatch:
@@ -80,7 +81,7 @@ on:
         type: string
         default: ""
       contracts_ref:
-        description: "With source: branch, a libid-contracts commit (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
+        description: "With source: branch, a commit on libid-contracts main (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
         type: string
         default: ""
 
@@ -198,6 +199,18 @@ jobs:
               [ -z "$RELEASE" ] || { echo "::error::release names a tag for source: release; leave it empty with source: branch"; exit 1; }
               [ -z "$CONTRACTS_REF" ] || [[ "$CONTRACTS_REF" =~ ^[0-9a-f]{40}$ ]] ||
                 { echo "::error::contracts_ref must be a full 40-hex commit SHA"; exit 1; }
+              # Only a commit on libid-contracts main: main is that commit or
+              # ahead of it. GitHub also serves by sha a commit only a fork
+              # holds; it compares as behind or diverged, or not at all, and
+              # is refused, as is any lookup that does not answer.
+              if [ -n "$CONTRACTS_REF" ]; then
+                contracts=libid-org/libid-contracts
+                on_main=$(gh api "repos/$contracts/compare/$CONTRACTS_REF...main" --jq .status) ||
+                  { echo "::error::cannot compare contracts_ref $CONTRACTS_REF with $contracts main"; exit 1; }
+                [ "$on_main" = identical ] || [ "$on_main" = ahead ] ||
+                  { echo "::error::contracts_ref $CONTRACTS_REF is not a commit on $contracts main ($on_main)"; exit 1; }
+                echo "- contracts_ref \`$CONTRACTS_REF\`: a commit on $contracts main" >> "$GITHUB_STEP_SUMMARY"
+              fi
               ;;
           esac
           echo "$NETWORK signs with $key; source: $SOURCE${RELEASE:+ $RELEASE}${CONTRACTS_REF:+, contracts $CONTRACTS_REF}"
@@ -363,17 +376,20 @@ jobs:
     # implement its own approval gate.
     environment:
       name: ${{ inputs.network }}
+    # The RPC_URL secret, the endpoint of every chain call in this job, is in
+    # the env of the two steps that call the chain alone: the balance check
+    # and Apply. The checkouts, installs and build before them never hold it.
     env:
       NETWORK_FILE: networks/${{ inputs.network }}.toml
-      # The endpoint of every call in this job; it overrides the file's
-      # public rpc_url. local-dev is never applied here.
-      RPC_URL: ${{ secrets.RPC_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # ── Read what the run needs out of the network file ────────────────
       - name: Load network config
         id: cfg
+        env:
+          # Whether the secret is set, not its value.
+          HAS_RPC_URL: ${{ secrets.RPC_URL != '' }}
         run: |
           set -euo pipefail
           [ -s "$NETWORK_FILE" ] || { echo "::error::$NETWORK_FILE is missing or empty"; exit 1; }
@@ -386,7 +402,7 @@ jobs:
           print(f"chain_id={cfg['network']['chain_id']}")
           print(f"deployer={cfg['accounts']['deployer']}")
           PY
-          [ -n "$RPC_URL" ] || {
+          [ "$HAS_RPC_URL" = true ] || {
             echo "::error::the ${{ inputs.network }} environment has no RPC_URL secret"
             exit 1
           }
@@ -465,6 +481,7 @@ jobs:
       - name: Deployer balance is nonzero
         env:
           ADDR: ${{ steps.identity.outputs.address }}
+          RPC_URL: ${{ secrets.RPC_URL }}
         run: |
           set -euo pipefail
           bal=$(cast balance "$ADDR" --rpc-url "$RPC_URL")
@@ -478,6 +495,7 @@ jobs:
       - name: Apply
         env:
           AWS_REGION: ${{ steps.cfg.outputs.aws_region }}
+          RPC_URL: ${{ secrets.RPC_URL }}
           UPGRADE: ${{ inputs.upgrade }}
           CONFIRM_FRESH: ${{ inputs.confirm_fresh_deploy }}
           FUND: ${{ inputs.fund }}
