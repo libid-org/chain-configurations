@@ -24,6 +24,10 @@ name = "mainnet"
 chain_id = 0
 # The chain's public endpoint with no key, which a plan reads through.
 rpc_url = ""
+# The most wei per gas `apply` pays, a decimal string. Set it above the chain's
+# 30-day peak fill (2 x base fee + priority fee) with room for a spike; apply
+# refuses any send above it, whatever the endpoint quotes.
+max_fee_per_gas = "0"
 
 [aws]
 region = ""
