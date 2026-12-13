@@ -107,11 +107,11 @@ pub struct Network {
     /// Chain id `apply` refuses to run without matching on-chain — against
     /// whichever endpoint answers, `--rpc-url` included.
     pub chain_id: u64,
-    /// The JSON-RPC endpoint this file's own environment reaches, when the
-    /// file names one at all. A real network's endpoint is a secret of the
-    /// environment that runs the command — the `RPC_URL` secret of its
-    /// GitHub environment, `--rpc-url` on a host — so its file carries
-    /// none. `local-dev` names its compose service, which is no secret.
+    /// The JSON-RPC endpoint read when no `--rpc-url` is given. A real
+    /// network's file names a public endpoint with no key, which a plan
+    /// reads through; the apply workflow overrides it with the `RPC_URL`
+    /// secret of the network's GitHub environment. `local-dev` names its
+    /// compose service.
     /// See [`crate::rpc`].
     #[serde(default)]
     pub rpc_url: Option<String>,
@@ -909,8 +909,8 @@ telegram_platform_verifier = "{telegram}"
         cfg.validate().expect("template validates canonically");
     }
 
-    /// A real network's file names no endpoint — the environment supplies
-    /// it — and validates like one that does. An empty `rpc_url` is none.
+    /// A file without an endpoint validates like one that names one. An
+    /// empty `rpc_url` is none.
     #[test]
     fn a_file_without_an_endpoint_validates() {
         let text = canonical_toml().replace("rpc_url = \"http://localhost:8545\"\n", "");

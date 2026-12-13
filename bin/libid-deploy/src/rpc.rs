@@ -1,12 +1,10 @@
 //! Where the JSON-RPC calls go.
 //!
 //! A network file is the source of truth for what a chain should hold and
-//! which chain that is. Where a node listens is a property of the caller's
-//! environment, not of the network, so a real network's file names no
-//! endpoint: the apply workflow passes the `RPC_URL` secret of the
-//! network's GitHub environment, and a host passes a URL, both as
-//! `--rpc-url`. A file may still name the endpoint its own environment
-//! reaches — `local-dev` names its compose service — and then the flag
+//! which chain that is. A real network's file names a public endpoint with
+//! no key, which a plan reads through; the apply job passes the `RPC_URL`
+//! secret of the network's GitHub environment, and a host may pass a URL,
+//! both as `--rpc-url`. `local-dev` names its compose service. The flag
 //! wins outright, the file is the default, and an override that is
 //! unusable is an error, never a fallback. Nothing but the transport
 //! moves: the declared chain id is enforced against whatever answers, and
@@ -110,10 +108,9 @@ impl RpcEndpoint {
     pub fn resolve(cfg: &NetworkConfig, override_url: Option<&str>) -> Result<Self> {
         Self::named(cfg, override_url)?.with_context(|| {
             format!(
-                "no endpoint for '{name}': the network file names none, as a real \
-                 network's does not, and no --rpc-url was given — pass --rpc-url on \
-                 a host; in the apply workflow set the RPC_URL secret of the \
-                 '{name}' GitHub environment",
+                "no endpoint for '{name}': the network file names no rpc_url and no \
+                 --rpc-url was given — name the network's public endpoint in the \
+                 file, or pass --rpc-url",
                 name = cfg.network.name
             )
         })
@@ -209,8 +206,8 @@ mod tests {
         }
     }
 
-    /// A real network's file names no endpoint. The flag serves it, and
-    /// the description says the file had nothing to bypass.
+    /// A file that names no endpoint is served by the flag, and the
+    /// description says the file had nothing to bypass.
     #[test]
     fn the_flag_serves_a_file_that_names_no_endpoint() {
         let rpc =
@@ -238,7 +235,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("--rpc-url"), "{err}");
-        assert!(err.contains("RPC_URL secret"), "{err}");
+        assert!(err.contains("names no rpc_url"), "{err}");
         assert!(err.contains("'canonical-test'"), "{err}");
     }
 
