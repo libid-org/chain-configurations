@@ -29,6 +29,9 @@
 name = "eden-testnet"
 chain_id = 3735928814
 rpc_url = "https://rpc.testnet.eden.gateway.fm/"
+# The most wei per gas `apply` pays: at least twice this chain's 30-day peak
+# fill (2 x base fee + priority fee): README, "Fee cap".
+max_fee_per_gas = "1000000000"
 
 [aws]
 region = "eu-central-1"

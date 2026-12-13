@@ -111,3 +111,26 @@ fn a_safe_off_its_predicted_address_fails_validation() {
     assert!(stderr.contains("safes.notary_fees.address"), "{stderr}");
     assert!(stderr.contains(notary_fees), "{stderr}");
 }
+
+#[test]
+fn a_zero_fee_cap_fails_validation() {
+    let sepolia =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../networks/sepolia.toml");
+    let text = std::fs::read_to_string(&sepolia).expect("sepolia.toml is readable");
+    let declared = "max_fee_per_gas = \"1000000000\"";
+    assert!(text.contains(declared), "sepolia declares a 1 gwei cap");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let zero = dir.path().join("sepolia.toml");
+    std::fs::write(&zero, text.replace(declared, "max_fee_per_gas = \"0\""))
+        .expect("write the zero-cap file");
+
+    let output = validate(&zero, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .contains("network.max_fee_per_gas is 0, and apply would refuse every send"),
+        "{stderr}"
+    );
+}

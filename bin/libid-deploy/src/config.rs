@@ -39,6 +39,10 @@ use libid_contracts::{
     },
 };
 use serde::Deserialize;
+use serde_with::{
+    serde_as,
+    DisplayFromStr,
+};
 
 use crate::{
     entry_point::Erc4337,
@@ -99,6 +103,7 @@ pub struct NetworkConfig {
 }
 
 /// `[network]`.
+#[serde_as]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
@@ -115,6 +120,12 @@ pub struct Network {
     /// See [`crate::rpc`].
     #[serde(default)]
     pub rpc_url: Option<String>,
+    /// The most wei per gas `apply` pays, a decimal string: a signed
+    /// transaction whose `maxFeePerGas`, or legacy `gasPrice`, is above it is
+    /// refused before it is sent, whatever the endpoint quotes. See
+    /// [`crate::fee_cap`].
+    #[serde_as(as = "DisplayFromStr")]
+    pub max_fee_per_gas: u128,
 }
 
 impl Network {
@@ -571,6 +582,9 @@ impl NetworkConfig {
         if let Some(url) = self.network.rpc_url() {
             crate::rpc::parse_rpc_url(url, "network.rpc_url")?;
         }
+        if self.network.max_fee_per_gas == 0 {
+            bail!("network.max_fee_per_gas is 0, and apply would refuse every send");
+        }
         self.accounts.notary_address()?;
         self.notary_service.fee()?;
         if self.aws.region.trim().is_empty() {
@@ -831,6 +845,7 @@ pub(crate) mod tests {
 name = "canonical-test"
 chain_id = 31337
 rpc_url = "http://localhost:8545"
+max_fee_per_gas = "100000000000"
 
 [aws]
 region = "eu-central-1"
@@ -899,6 +914,7 @@ telegram_platform_verifier = "{telegram}"
         // operator must fill so validation reaches the address checks.
         let text = text
             .replace("chain_id = 0", "chain_id = 1")
+            .replace("max_fee_per_gas = \"0\"", "max_fee_per_gas = \"1\"")
             .replace("region = \"\"", "region = \"eu-central-1\"")
             .replace("kms_deployer = \"\"", "kms_deployer = \"alias/x\"")
             .replace(

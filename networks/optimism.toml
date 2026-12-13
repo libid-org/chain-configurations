@@ -30,6 +30,9 @@
 name = "optimism"
 chain_id = 10
 rpc_url = "https://mainnet.optimism.io"
+# The most wei per gas `apply` pays: at least twice this chain's 30-day peak
+# fill (2 x base fee + priority fee): README, "Fee cap".
+max_fee_per_gas = "1000000000"
 
 [aws]
 region = "eu-central-1"

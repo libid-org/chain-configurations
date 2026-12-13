@@ -266,7 +266,7 @@ KMS key, which never leaves AWS.
 
 | Section | Kind | Contents |
 |---|---|---|
-| `[network]` | input | `name`, `chain_id` (apply refuses a mismatch, whichever endpoint answers); `rpc_url`, the endpoint read when no `--rpc-url` is given: a real network's file names a public one with no key, which a plan reads through, and the apply job overrides it with its environment's `RPC_URL` secret; `local-dev` names its compose service |
+| `[network]` | input | `name`, `chain_id` (apply refuses a mismatch, whichever endpoint answers); `rpc_url`, the endpoint read when no `--rpc-url` is given: a real network's file names a public one with no key, which a plan reads through, and the apply job overrides it with its environment's `RPC_URL` secret; `local-dev` names its compose service; `max_fee_per_gas`, a wei string: apply refuses to send a signed transaction whose `maxFeePerGas`, or legacy `gasPrice`, is above it, whatever the endpoint quotes, so no send pays more per gas than the cap (the CREATE2 deployer's presigned install keeps its fixed 100 gwei, paid from the fixed transfer to its keyless signer), and on OP Stack chains (base, optimism) each transaction's L1 data fee comes on top, unbounded by it ([Fee cap](#fee-cap)) |
 | `[aws]` | input | `region`, `kms_deployer` (key id / `alias/...` / ARN; the default signer) |
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
@@ -275,6 +275,42 @@ KMS key, which never leaves AWS.
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
 | `[funding.<name>]` | input | on a chain the [funded table](#top-ups) lists: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Top-ups](#top-ups) |
+
+### Fee cap
+
+`max_fee_per_gas` is held against the fee apply's provider fills: alloy's
+estimator fills `maxFeePerGas` as 2 × the latest base fee + the priority fee
+(the median of the nonzero 20th-percentile rewards over the 10 blocks before).
+Each network's cap except ethereum's is at least twice that fill's peak over
+30 days of blocks, read with `eth_feeHistory` or, where an endpoint serves no old history, with
+hourly block headers plus the latest 1024 blocks' rewards. A run's gas fees
+are at most its gas × the cap; a fresh apply of the whole stack uses about
+42.6M gas on anvil. On OP Stack chains (base, optimism) each transaction also
+pays an L1 data fee, set by the node from L1 and not bounded by the cap.
+
+Ethereum's cap, 200 gwei, is below its 30-day peak fill of 212.57 gwei. So
+an ethereum send is refused while the base fee is above (200 - 0.045) / 2 =
+99.98 gwei, about 100. The run then exits non-zero with nothing sent for
+that transaction, and is re-run when fees are lower.
+
+| Network | 30-day peak fill (gwei) | `max_fee_per_gas` (gwei) |
+|---|---|---|
+| ethereum | 212.57 | 200 |
+| arbitrum | 0.129 | 1 |
+| base | 1.893 | 5 |
+| bsc | 0.05 | 1 |
+| eden | 1.0 | 2 |
+| avalanche | 70.11 | 200 |
+| optimism | 0.120 | 1 |
+| monad | 333.26 | 1000 |
+| arc | 70.0 (3.9 days kept by its endpoint) | 200 |
+| polygon | 1546.58 | 5000 |
+| eden-testnet | 0 | 1 |
+| sepolia | 0.129 | 1 |
+| arbitrum-sepolia | 0.044 | 1 |
+
+A send above the cap fails the run with nothing sent; raise the cap in the
+network file when a chain's fees move past it.
 
 The circuit verifiers are not in the file. They are a property of the
 binary's contracts pin — which carries the circuits release — not of a

@@ -30,6 +30,10 @@
 name = "ethereum"
 chain_id = 1
 rpc_url = "https://ethereum-rpc.publicnode.com"
+# The most wei per gas `apply` pays: 200 gwei, below this chain's 30-day peak
+# fill (2 x base fee + priority fee), so a send waits for a base fee under
+# about 100 gwei: README, "Fee cap".
+max_fee_per_gas = "200000000000"
 
 [aws]
 region = "eu-central-1"

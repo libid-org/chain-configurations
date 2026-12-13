@@ -116,6 +116,7 @@ use crate::{
         NetworkConfig,
         Stack,
     },
+    fee_cap::FeeCap,
     funding::TopUp,
     names,
     platforms::{
@@ -372,12 +373,18 @@ impl<'a> Applier<'a> {
             %sender,
             signer = %signer.describe(),
             rpc = %rpc.describe(),
+            max_fee_per_gas = cfg.network.max_fee_per_gas,
             "applying"
         );
-        // Every state read and estimate after a receipt goes to that receipt's
+        // No signed send goes out above the network's fee cap, whatever the
+        // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
         // block, retried while the backend lacks it: a load-balanced endpoint
         // can answer `latest` from a backend one block behind.
         let client = ClientBuilder::default()
+            .layer(FeeCap::new(
+                cfg.network.name.clone(),
+                cfg.network.max_fee_per_gas,
+            ))
             .layer(Landed::default())
             .layer(Landed::retry())
             .http(rpc.url().clone());
