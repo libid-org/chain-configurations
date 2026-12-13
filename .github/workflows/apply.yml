@@ -363,17 +363,20 @@ jobs:
     # implement its own approval gate.
     environment:
       name: ${{ inputs.network }}
+    # The RPC_URL secret, the endpoint of every chain call in this job, is in
+    # the env of the two steps that call the chain alone: the balance check
+    # and Apply. The checkouts, installs and build before them never hold it.
     env:
       NETWORK_FILE: networks/${{ inputs.network }}.toml
-      # The endpoint of every call in this job; it overrides the file's
-      # public rpc_url. local-dev is never applied here.
-      RPC_URL: ${{ secrets.RPC_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # ── Read what the run needs out of the network file ────────────────
       - name: Load network config
         id: cfg
+        env:
+          # Whether the secret is set, not its value.
+          HAS_RPC_URL: ${{ secrets.RPC_URL != '' }}
         run: |
           set -euo pipefail
           [ -s "$NETWORK_FILE" ] || { echo "::error::$NETWORK_FILE is missing or empty"; exit 1; }
@@ -386,7 +389,7 @@ jobs:
           print(f"chain_id={cfg['network']['chain_id']}")
           print(f"deployer={cfg['accounts']['deployer']}")
           PY
-          [ -n "$RPC_URL" ] || {
+          [ "$HAS_RPC_URL" = true ] || {
             echo "::error::the ${{ inputs.network }} environment has no RPC_URL secret"
             exit 1
           }
@@ -465,6 +468,7 @@ jobs:
       - name: Deployer balance is nonzero
         env:
           ADDR: ${{ steps.identity.outputs.address }}
+          RPC_URL: ${{ secrets.RPC_URL }}
         run: |
           set -euo pipefail
           bal=$(cast balance "$ADDR" --rpc-url "$RPC_URL")
@@ -478,6 +482,7 @@ jobs:
       - name: Apply
         env:
           AWS_REGION: ${{ steps.cfg.outputs.aws_region }}
+          RPC_URL: ${{ secrets.RPC_URL }}
           UPGRADE: ${{ inputs.upgrade }}
           CONFIRM_FRESH: ${{ inputs.confirm_fresh_deploy }}
           FUND: ${{ inputs.fund }}
