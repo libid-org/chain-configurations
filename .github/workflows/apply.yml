@@ -10,16 +10,23 @@ name: Apply
 # while the job runs but cannot walk away with the key. Revocation is an IAM
 # change, not a redeploy.
 #
-# THE ENDPOINT IS THE OTHER SECRET. A real network's file names no
-# endpoint: the run takes it from the `RPC_URL` secret of the network's
-# GitHub environment, passed as `--rpc-url` on every call, and a network
-# whose environment lacks the secret fails before anything is read. The
-# provider's key rides in the URL. GitHub masks the value in the job log;
-# the step summaries are written through `redact` because a summary is not
+# PLAN READS NO SECRET. The `plan` job has no environment, no AWS role and
+# no secret: it reads the chain through the network file's `rpc_url`, a
+# public endpoint with no key, so a dispatch from any branch can plan any
+# network. The `apply` job's endpoint is the `RPC_URL` secret of the
+# network's GitHub environment, passed as `--rpc-url` on every call; the
+# provider's key rides in that URL. GitHub masks the value in the job log;
+# the apply summary is written through `redact` because a summary is not
 # masked, and libid-deploy itself names an endpoint by its origin alone.
 #
 # THIS WORKFLOW IS MANUAL ONLY. It never runs on push. `mode: plan` (the
-# default) is read-only; `mode: apply` sends transactions. The network file
+# default) runs the plan job alone; `mode: apply` runs it, then the apply
+# job, which sends transactions and runs only from main: the guard refuses
+# `mode: apply` from any other ref, the network's environment admits main
+# alone, and its AWS role trusts this file on main alone. That role pin holds
+# only while this file declares no `workflow_call`: a branch workflow calling
+# apply.yml@main would carry main's job_workflow_ref, and only the
+# environment's branch rule would stop it. The network file
 # is DECLARATIVE: it already carries every canonical address (validated to
 # equal the CREATE3 prediction), presence is read from chain state, and
 # apply never rewrites the file — so there is no write-back and no PR step.
@@ -85,8 +92,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read # checkout only — apply never writes the network file back
-  id-token: write # required to mint the OIDC token AWS exchanges for a role
+  contents: read
 
 env:
   FOUNDRY_VERSION: v1.7.1
@@ -131,9 +137,12 @@ jobs:
           SOURCE: ${{ inputs.source }}
           RELEASE: ${{ inputs.release }}
           CONTRACTS_REF: ${{ inputs.contracts_ref }}
+          MODE: ${{ inputs.mode }}
           TESTNET_KEY: alias/libid-testnet-deployer
         run: |
           set -euo pipefail
+          [ "$MODE" != apply ] || [ "$GITHUB_REF" = refs/heads/main ] ||
+            { echo "::error::mode: apply runs only from main, not $GITHUB_REF; dispatch mode: plan from a branch"; exit 1; }
           file="networks/$NETWORK.toml"
           [ -s "$file" ] || { echo "::error::$file is missing or empty"; exit 1; }
           key=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["aws"]["kms_deployer"])' "$file")
@@ -193,51 +202,37 @@ jobs:
           esac
           echo "$NETWORK signs with $key; source: $SOURCE${RELEASE:+ $RELEASE}${CONTRACTS_REF:+, contracts $CONTRACTS_REF}"
 
-  apply:
-    name: ${{ inputs.network }} (${{ inputs.mode }})
+  # Reads the chain through the network file's public endpoint, with no
+  # environment, no AWS role and no secret, so any branch can plan any network.
+  plan:
+    name: ${{ inputs.network }} (plan)
     needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # A GitHub Environment protection rule on a production network (e.g.
-    # `ethereum`) is what gates an apply behind a human approval. Configure
-    # required reviewers there; this workflow deliberately does not
-    # implement its own approval gate.
-    environment:
-      name: ${{ inputs.network }}
+    permissions:
+      contents: read
     env:
       NETWORK_FILE: networks/${{ inputs.network }}.toml
-      # The endpoint of every call in this run. local-dev, the one file that
-      # names its own, is never applied here.
-      RPC_URL: ${{ secrets.RPC_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # ── Read what the run needs out of the network file ────────────────
-      - name: Load network config
-        id: cfg
+      - name: The network file names its public endpoint
         run: |
           set -euo pipefail
           [ -s "$NETWORK_FILE" ] || { echo "::error::$NETWORK_FILE is missing or empty"; exit 1; }
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os, tomllib
-          with open(os.environ["NETWORK_FILE"], "rb") as fh:
-              cfg = tomllib.load(fh)
-          print(f"aws_region={cfg['aws']['region']}")
-          print(f"kms_key_id={cfg['aws']['kms_deployer']}")
-          print(f"chain_id={cfg['network']['chain_id']}")
-          PY
-          [ -n "$RPC_URL" ] || {
-            echo "::error::the ${{ inputs.network }} environment has no RPC_URL secret, and the network file names no endpoint"
-            exit 1
-          }
-          echo "endpoint: the RPC_URL secret of the ${{ inputs.network }} environment"
+          url=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["network"].get("rpc_url", ""))' "$NETWORK_FILE")
+          [ -n "$url" ] || { echo "::error::$NETWORK_FILE names no network.rpc_url, the public endpoint a plan reads"; exit 1; }
+          echo "endpoint: $url"
 
       # ── The binary: the named release's asset, or cargo from the branch ─
       # A release asset can be replaced under its tag, so the tarball must
       # match the sha256 the guard job showed (and, off the testnet key,
       # verified the provenance of) before approval, and the binary must
       # report the tag's version.
-      - name: Download libid-deploy ${{ inputs.release }}
+      - &download
+        name: Download libid-deploy ${{ inputs.release }}
         if: inputs.source == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -258,18 +253,21 @@ jobs:
             { echo "::error::the $RELEASE asset reports \"$reported\", not \"libid-deploy ${RELEASE#v}\""; exit 1; }
           echo "libid-deploy $RELEASE, $ASSET sha256 $SHA256"
 
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - &rust_toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         if: inputs.source == 'branch'
         with:
           toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - &rust_cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: inputs.source == 'branch'
       # ── Optionally, an unreleased libid-contracts commit ───────────────
       # The crate embeds forge artifacts that are generated, not committed,
       # so a git dependency cannot build: the commit is checked out, built
       # and vendored here, and cargo patches the registry crate to it. The
       # guard job has checked the ref's form and that the network allows it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &contracts_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.contracts_ref != ''
         with:
           repository: libid-org/libid-contracts
@@ -277,7 +275,8 @@ jobs:
           path: libid-contracts
           submodules: recursive
           persist-credentials: false
-      - id: foundry_contracts
+      - &foundry_contracts
+        id: foundry_contracts
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         if: inputs.contracts_ref != ''
         continue-on-error: true
@@ -285,17 +284,21 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
       # foundryup takes a status such as HTTP 618 on a release file as final, and
       # GitHub serves the file again within minutes: one more install after a pause.
-      - name: Wait before installing Foundry again
+      - &foundry_contracts_wait
+        name: Wait before installing Foundry again
         if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         run: sleep 60
-      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+      - &foundry_contracts_retry
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
-      - name: Check the Foundry binaries
+      - &foundry_contracts_check
+        name: Check the Foundry binaries
         if: inputs.contracts_ref != ''
         run: printf '%s  %s\n' "$FOUNDRY_SHA256_FORGE" "$(command -v forge)" "$FOUNDRY_SHA256_CAST" "$(command -v cast)" | sha256sum --check --strict
-      - name: Vendor the libid-contracts artifacts
+      - &vendor_contracts
+        name: Vendor the libid-contracts artifacts
         if: inputs.contracts_ref != ''
         working-directory: libid-contracts
         env:
@@ -306,7 +309,8 @@ jobs:
           ./scripts/vendor-artifacts.sh
           echo "- libid-contracts $CONTRACTS_REF" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build libid-deploy from this branch
+      - &build_branch
+        name: Build libid-deploy from this branch
         if: inputs.source == 'branch'
         env:
           CONTRACTS_REF: ${{ inputs.contracts_ref }}
@@ -329,6 +333,75 @@ jobs:
           cp target/release/libid-deploy .
           ./libid-deploy --version
           echo "- libid-deploy built from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Plan
+        run: |
+          set -euo pipefail
+          ./libid-deploy validate --network "$NETWORK_FILE" --check-rpc
+          ./libid-deploy plan --network "$NETWORK_FILE" | tee /tmp/plan.txt
+          {
+            echo "### Plan — ${{ inputs.network }}"
+            echo '```'
+            cat /tmp/plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Sends transactions, only for mode apply from main. The network's
+  # environment admits main alone, and its role trusts this file on main.
+  apply:
+    name: ${{ inputs.network }} (apply)
+    needs: [guard, plan]
+    if: inputs.mode == 'apply' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read # checkout only — apply never writes the network file back
+      id-token: write # required to mint the OIDC token AWS exchanges for a role
+    # A GitHub Environment protection rule on a production network (e.g.
+    # `ethereum`) is what gates an apply behind a human approval. Configure
+    # required reviewers there; this workflow deliberately does not
+    # implement its own approval gate.
+    environment:
+      name: ${{ inputs.network }}
+    env:
+      NETWORK_FILE: networks/${{ inputs.network }}.toml
+      # The endpoint of every call in this job; it overrides the file's
+      # public rpc_url. local-dev is never applied here.
+      RPC_URL: ${{ secrets.RPC_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # ── Read what the run needs out of the network file ────────────────
+      - name: Load network config
+        id: cfg
+        run: |
+          set -euo pipefail
+          [ -s "$NETWORK_FILE" ] || { echo "::error::$NETWORK_FILE is missing or empty"; exit 1; }
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, tomllib
+          with open(os.environ["NETWORK_FILE"], "rb") as fh:
+              cfg = tomllib.load(fh)
+          print(f"aws_region={cfg['aws']['region']}")
+          print(f"kms_key_id={cfg['aws']['kms_deployer']}")
+          print(f"chain_id={cfg['network']['chain_id']}")
+          print(f"deployer={cfg['accounts']['deployer']}")
+          PY
+          [ -n "$RPC_URL" ] || {
+            echo "::error::the ${{ inputs.network }} environment has no RPC_URL secret"
+            exit 1
+          }
+          echo "endpoint: the RPC_URL secret of the ${{ inputs.network }} environment"
+
+      - *download
+      - *rust_toolchain
+      - *rust_cache
+      - *contracts_checkout
+      - *foundry_contracts
+      - *foundry_contracts_wait
+      - *foundry_contracts_retry
+      - *foundry_contracts_check
+      - *vendor_contracts
+      - *build_branch
 
       # `cast` derives the deployer address from the KMS public key below. It installs
       # before the AWS credentials, so no installer code runs with them.
@@ -363,6 +436,7 @@ jobs:
         id: identity
         env:
           KMS_KEY_ID: ${{ steps.cfg.outputs.kms_key_id }}
+          DEPLOYER: ${{ steps.cfg.outputs.deployer }}
         run: |
           set -euo pipefail
           spec=$(aws kms describe-key --key-id "$KMS_KEY_ID" \
@@ -384,6 +458,8 @@ jobs:
           [ "${#point}" -eq 128 ] || { echo "::error::unexpected public key length ${#point}"; exit 1; }
           addr="0x$(cast keccak "0x${point}" | tail -c 41)"
           echo "deployer address: $addr"
+          [ "${addr,,}" = "${DEPLOYER,,}" ] ||
+            { echo "::error::$KMS_KEY_ID signs as $addr, not accounts.deployer $DEPLOYER, the address the plan read"; exit 1; }
           echo "address=$addr" >> "$GITHUB_OUTPUT"
 
       - name: Deployer balance is nonzero
@@ -398,23 +474,8 @@ jobs:
             exit 1
           fi
 
-      # ── Plan, always ───────────────────────────────────────────────────
-      - name: Plan
-        run: |
-          set -euo pipefail
-          redact() { python3 -c 'import os, sys; s = sys.stdin.read(); u = os.environ.get("RPC_URL", ""); sys.stdout.write(s.replace(u, "<RPC_URL>") if u else s)'; }
-          ./libid-deploy validate --network "$NETWORK_FILE" --rpc-url "$RPC_URL"
-          ./libid-deploy plan --network "$NETWORK_FILE" --rpc-url "$RPC_URL" | tee /tmp/plan.txt
-          {
-            echo "### Plan — ${{ inputs.network }}"
-            echo '```'
-            redact < /tmp/plan.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      # ── Apply, only when asked ─────────────────────────────────────────
+      # ── Apply ──────────────────────────────────────────────────────────
       - name: Apply
-        if: inputs.mode == 'apply'
         env:
           AWS_REGION: ${{ steps.cfg.outputs.aws_region }}
           UPGRADE: ${{ inputs.upgrade }}
@@ -439,7 +500,6 @@ jobs:
       # The config is declarative and apply never rewrites it, so the tree
       # MUST be clean afterwards — anything else is a bug worth failing on.
       - name: Working tree is untouched
-        if: inputs.mode == 'apply'
         run: |
           set -euo pipefail
           if ! git diff --quiet; then
