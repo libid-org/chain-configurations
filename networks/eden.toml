@@ -29,7 +29,7 @@
 name = "eden"
 chain_id = 714
 # The most wei per gas `apply` pays: at least twice this chain's 30-day peak
-# fill (2 x base fee + priority fee), see the README.
+# fill (2 x base fee + priority fee): README, "Fee cap".
 max_fee_per_gas = "2000000000"
 
 [aws]

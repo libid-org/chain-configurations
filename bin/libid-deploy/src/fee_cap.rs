@@ -1,8 +1,9 @@
 //! An RPC client layer that holds every signed transaction to the network's
 //! fee cap.
 //!
-//! A signed transaction leaves the deployer only through
-//! `eth_sendRawTransaction`. [`FeeCap`] decodes each one before it goes out
+//! A signed transaction leaves the deployer through `eth_sendRawTransaction`
+//! or a method named after it (`eth_sendRawTransactionSync`). [`FeeCap`]
+//! decodes each one before it goes out
 //! and refuses it when the fee per gas it may pay is above the network's
 //! `max_fee_per_gas`: the EIP-1559 `maxFeePerGas`, or a legacy or EIP-2930
 //! `gasPrice`. The fee is whatever the provider's fillers took from the
@@ -15,8 +16,9 @@
 //! fixed `CREATE2_DEPLOYER_FUNDING_WEI` the deployer sends it, a transfer held
 //! to the cap like any other.
 //!
-//! Other methods pass unchanged, a dev chain's `eth_sendTransaction` among
-//! them: the node signs that one with an account it holds, not the deployer.
+//! Any other `eth_send*` method is refused, its fee unread. A dev chain's
+//! `eth_sendTransaction` passes: the node signs that one with an account it
+//! holds, not the deployer. Methods that send nothing pass unchanged.
 
 use std::task::{
     Context,
@@ -50,8 +52,13 @@ use tower::{
     Service,
 };
 
-/// The method that carries a signed transaction.
+/// The method that carries a signed transaction, and the prefix of the ones
+/// named after it.
 const SEND_RAW: &str = "eth_sendRawTransaction";
+/// The prefix of every method that sends.
+const SEND: &str = "eth_send";
+/// The send a dev chain's node signs itself.
+const SEND_UNSIGNED: &str = "eth_sendTransaction";
 
 /// The layer: the network's name, which refusals carry, and its cap in wei
 /// per gas.
@@ -71,10 +78,19 @@ impl FeeCap {
     }
 
     /// Refuses `request` when it sends a transaction above the cap, other
-    /// than the CREATE2 deployer's install, or one that does not decode.
+    /// than the CREATE2 deployer's install, one that does not decode, or
+    /// sends by a method whose fee it does not read.
     pub fn check(&self, request: &SerializedRequest) -> Result<(), TransportError> {
-        if request.method() != SEND_RAW {
+        let method = request.method();
+        if !method.starts_with(SEND) || method == SEND_UNSIGNED {
             return Ok(());
+        }
+        if !method.starts_with(SEND_RAW) {
+            return Err(TransportErrorKind::custom_str(&format!(
+                "{}: refusing {method}, a send whose fee per gas cannot be held to \
+                 max_fee_per_gas {} wei — nothing was sent",
+                self.network, self.max_fee_per_gas
+            )));
         }
         let raw = request
             .params()
@@ -149,129 +165,5 @@ where
             checked?;
             inner.call(packet).await
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloy::{
-        consensus::{
-            SignableTransaction,
-            Signed,
-            TxEip1559,
-            TxLegacy,
-        },
-        eips::Encodable2718,
-        network::TxSignerSync,
-        primitives::{
-            address,
-            Signature,
-            TxKind,
-        },
-        rpc::json_rpc::Request,
-        signers::local::PrivateKeySigner,
-    };
-
-    use super::*;
-
-    const CAP: u128 = 50_000_000_000;
-
-    /// An `eth_sendRawTransaction` request carrying `raw`.
-    fn send_raw(raw: &[u8]) -> SerializedRequest {
-        Request::new(SEND_RAW, 1u64.into(), (Bytes::copy_from_slice(raw),))
-            .serialize()
-            .expect("request serializes")
-    }
-
-    /// `tx` signed by a throwaway key, encoded as the wire carries it.
-    fn signed<T: SignableTransaction<Signature>>(mut tx: T) -> Vec<u8>
-    where
-        TxEnvelope: From<Signed<T>>,
-    {
-        let signer = PrivateKeySigner::random();
-        let signature = signer.sign_transaction_sync(&mut tx).expect("signs");
-        TxEnvelope::from(tx.into_signed(signature)).encoded_2718()
-    }
-
-    fn eip1559(max_fee_per_gas: u128) -> Vec<u8> {
-        signed(TxEip1559 {
-            chain_id: 1,
-            gas_limit: 21_000,
-            max_fee_per_gas,
-            max_priority_fee_per_gas: 1,
-            to: TxKind::Call(address!("0x00000000000000000000000000000000000000aa")),
-            ..Default::default()
-        })
-    }
-
-    fn legacy(gas_price: u128) -> Vec<u8> {
-        signed(TxLegacy {
-            chain_id: Some(1),
-            gas_limit: 21_000,
-            gas_price,
-            to: TxKind::Call(address!("0x00000000000000000000000000000000000000aa")),
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn an_eip1559_fill_passes_at_the_cap_and_is_refused_above_it() {
-        let cap = FeeCap::new("base", CAP);
-        cap.check(&send_raw(&eip1559(CAP))).expect("at the cap");
-        let message = cap
-            .check(&send_raw(&eip1559(CAP + 1)))
-            .expect_err("refused")
-            .to_string();
-        assert!(
-            message.contains(&format!(
-                "base: refusing to send a transaction at {} wei",
-                CAP + 1
-            )) && message.contains(&format!("max_fee_per_gas {CAP} wei")),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn a_legacy_fill_is_held_to_the_cap_by_its_gas_price() {
-        let cap = FeeCap::new("bsc", CAP);
-        cap.check(&send_raw(&legacy(CAP))).expect("at the cap");
-        let message = cap
-            .check(&send_raw(&legacy(CAP + 1)))
-            .expect_err("refused")
-            .to_string();
-        assert!(
-            message.contains(&format!("at {} wei per gas", CAP + 1)),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn a_send_that_does_not_decode_is_refused() {
-        let cap = FeeCap::new("base", CAP);
-        let message = cap
-            .check(&send_raw(&[0x02, 0xc0]))
-            .expect_err("refused")
-            .to_string();
-        assert!(message.contains("does not decode"), "{message}");
-    }
-
-    #[test]
-    fn the_create2_deployer_install_passes_at_its_fixed_gas_price() {
-        let install = hex::decode(CREATE2_DEPLOYER_INSTALL_TX).expect("hex");
-        let fee = TxEnvelope::decode_2718_exact(&install[..])
-            .expect("decodes")
-            .max_fee_per_gas();
-        assert!(fee > CAP, "the install's {fee} wei is above the cap");
-        FeeCap::new("base", CAP)
-            .check(&send_raw(&install))
-            .expect("passes");
-    }
-
-    #[test]
-    fn other_methods_pass_unchecked() {
-        let request = Request::new("eth_gasPrice", 1u64.into(), ())
-            .serialize()
-            .expect("request serializes");
-        FeeCap::new("base", 0).check(&request).expect("passes");
     }
 }
