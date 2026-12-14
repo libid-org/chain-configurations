@@ -28,7 +28,9 @@ use alloy::{
         json_rpc::{
             ErrorPayload,
             RequestPacket,
+            Response,
             ResponsePacket,
+            ResponsePayload,
         },
     },
     transports::{
@@ -50,6 +52,7 @@ use anyhow::{
     Context,
     Result,
 };
+use serde_json::value::RawValue;
 use tower::{
     Layer,
     Service,
@@ -96,6 +99,10 @@ pub fn parse_rpc_url(raw: &str, label: &str) -> Result<Url> {
         ),
     }
 }
+
+/// The shortest path segment or query value read as a key: provider keys
+/// run to 20 characters and more, and a version such as `v2` stays.
+const KEY_CHARS: usize = 8;
 
 /// The endpoint one command talks to, and where that choice came from.
 #[derive(Clone, PartialEq, Eq)]
@@ -204,25 +211,43 @@ impl RpcEndpoint {
     }
 
     /// `text` with the endpoint's URL named by its origin, and each copy of
-    /// its path and query on their own, where a key rides, replaced too: an
-    /// error page may echo the path it was asked for without the host.
+    /// a part of it that may hold a key, on its own, replaced too: an error
+    /// page may echo the path it was asked for without the host, and a
+    /// provider's message may name the key alone.
     fn named_by_origin(&self, text: &str) -> String {
-        let path = self.url.path();
-        let query = self.url.query().filter(|query| !query.is_empty());
         let mut named = text.replace(self.url.as_str(), &self.origin());
-        if query.is_some() {
-            named = named.replace(
-                &self.url[Position::BeforePath..Position::AfterQuery],
-                "<path>",
-            );
-        }
-        if path != "/" {
-            named = named.replace(path, "<path>");
-        }
-        if let Some(query) = query {
-            named = named.replace(query, "<query>");
+        for (part, placeholder) in self.keyed_parts() {
+            named = named.replace(part, placeholder);
         }
         named
+    }
+
+    /// The parts of the URL a key may ride in, longest first, each with
+    /// its placeholder: the path and query together, the path, the query,
+    /// then each path segment and query value of [`KEY_CHARS`] or more.
+    fn keyed_parts(&self) -> Vec<(&str, &'static str)> {
+        let path = self.url.path();
+        let query = self.url.query().unwrap_or_default();
+        let segments = path.split('/');
+        let values = query
+            .split('&')
+            .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
+        let mut parts = vec![
+            (
+                &self.url[Position::BeforePath..Position::AfterQuery],
+                "<path>",
+            ),
+            (path, "<path>"),
+            (query, "<query>"),
+        ];
+        parts.extend(
+            segments
+                .chain(values)
+                .filter(|part| part.chars().count() >= KEY_CHARS)
+                .map(|part| (part, "<key>")),
+        );
+        parts.retain(|(part, _)| !part.is_empty() && *part != "/");
+        parts
     }
 }
 
@@ -248,7 +273,7 @@ pub struct EndpointTransport {
 impl EndpointTransport {
     /// `error` with the endpoint named by its origin: a reqwest error
     /// without its URL, and the text of an HTTP error's body, of a body
-    /// that is not JSON-RPC and of an error the body holds, each
+    /// that is not JSON-RPC and of a bare error object the body holds, each
     /// [named by origin](RpcEndpoint::named_by_origin).
     fn by_origin(&self, error: TransportError) -> TransportError {
         match error {
@@ -276,12 +301,57 @@ impl EndpointTransport {
                 err,
                 text: self.endpoint.named_by_origin(&text),
             },
-            RpcError::ErrorResp(payload) => RpcError::ErrorResp(ErrorPayload {
-                message: self.endpoint.named_by_origin(&payload.message).into(),
-                ..payload
-            }),
+            RpcError::ErrorResp(payload) => {
+                RpcError::ErrorResp(self.payload_by_origin(payload))
+            }
             error => error,
         }
+    }
+
+    /// `packet` with each JSON-RPC error it holds
+    /// [named by origin](RpcEndpoint::named_by_origin): an endpoint answers
+    /// an error inside a response, on a success status or an error one.
+    fn packet_by_origin(&self, packet: ResponsePacket) -> ResponsePacket {
+        match packet {
+            ResponsePacket::Single(response) => {
+                ResponsePacket::Single(self.response_by_origin(response))
+            }
+            ResponsePacket::Batch(responses) => responses
+                .into_iter()
+                .map(|response| self.response_by_origin(response))
+                .collect(),
+        }
+    }
+
+    /// `response`, its error [named by origin](RpcEndpoint::named_by_origin).
+    fn response_by_origin(&self, response: Response) -> Response {
+        let Response { id, payload } = response;
+        let payload = match payload {
+            ResponsePayload::Failure(error) => {
+                ResponsePayload::Failure(self.payload_by_origin(error))
+            }
+            success => success,
+        };
+        Response { id, payload }
+    }
+
+    /// An error's message and data [named by origin](RpcEndpoint::named_by_origin).
+    fn payload_by_origin(&self, payload: ErrorPayload) -> ErrorPayload {
+        ErrorPayload {
+            code: payload.code,
+            message: self.endpoint.named_by_origin(&payload.message).into(),
+            data: payload.data.and_then(|data| self.data_by_origin(data)),
+        }
+    }
+
+    /// An error's `data` [named by origin](RpcEndpoint::named_by_origin),
+    /// or none when the named text is no longer JSON.
+    fn data_by_origin(&self, data: Box<RawValue>) -> Option<Box<RawValue>> {
+        let named = self.endpoint.named_by_origin(data.get());
+        if named == data.get() {
+            return Some(data);
+        }
+        RawValue::from_string(named).ok()
     }
 
     /// `error` with its body [named by origin](RpcEndpoint::named_by_origin):
@@ -315,7 +385,11 @@ impl Service<RequestPacket> for EndpointTransport {
     fn call(&mut self, request: RequestPacket) -> Self::Future {
         let sent = self.http.call(request);
         let transport = self.clone();
-        Box::pin(async move { sent.await.map_err(|error| transport.by_origin(error)) })
+        Box::pin(async move {
+            sent.await
+                .map(|packet| transport.packet_by_origin(packet))
+                .map_err(|error| transport.by_origin(error))
+        })
     }
 }
 
@@ -377,8 +451,8 @@ mod tests {
 
     /// The text a server or reqwest writes into an error names the endpoint
     /// by its origin: the whole URL, a path and query echoed without the
-    /// host, an error page that is not JSON-RPC, and an error the body
-    /// holds.
+    /// host, the key alone, an error page that is not JSON-RPC, and an
+    /// error the body holds, its data included.
     #[test]
     fn an_error_body_names_the_endpoint_by_its_origin() {
         let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN";
@@ -412,6 +486,14 @@ mod tests {
             TransportError::deser_err(
                 not_json(),
                 r#"{"code":-32000,"message":"no route for /v2/4ba1ed2eKEY?token=TOKEN"}"#,
+            ),
+            TransportErrorKind::http_error(
+                401,
+                "unknown API key 4ba1ed2eKEY".to_string(),
+            ),
+            TransportError::deser_err(
+                not_json(),
+                r#"{"code":-32000,"message":"refused","data":{"key":"4ba1ed2eKEY","url":"https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN"}}"#,
             ),
         ] {
             let error = transport.by_origin(error);
