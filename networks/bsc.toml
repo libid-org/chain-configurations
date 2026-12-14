@@ -66,8 +66,8 @@ owner = ""
 # What one attestation verification costs, in wei: 0.0008745 BNB, about $0.50
 # at $571.73 per BNB (DefiLlama, 2026-11-23 15:36 UTC). A TLSNotary profile
 # carries two attestations, so an X or GitHub binding pays 0.001749 BNB;
-# Google's carries none. The fee accrues in the Notary Service until it is
-# swept to fee_recipient. Editing it makes apply send `setFee`.
+# Google's and Telegram's carry none. The fee accrues in the Notary Service
+# until it is swept to fee_recipient. Editing it makes apply send `setFee`.
 # The agent skill's MAX bounds it: README, "The agent link's fee bound".
 fee_wei = "874500000000000"
 # The notary_fees Safe below: `sweep` sends the accrued fees there, and

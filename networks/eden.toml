@@ -66,8 +66,8 @@ owner = ""
 # What one attestation verification costs, in wei: 1.431 TIA, about $0.50 at
 # $0.3495 per TIA (DefiLlama, 2026-11-23 15:36 UTC). A TLSNotary profile
 # carries two attestations, so an X or GitHub binding pays 2.862 TIA; Google's
-# carries none. The fee accrues in the Notary Service until it is swept to
-# fee_recipient. Editing it makes apply send `setFee`.
+# and Telegram's carry none. The fee accrues in the Notary Service until it is
+# swept to fee_recipient. Editing it makes apply send `setFee`.
 # The agent skill's MAX bounds it: README, "The agent link's fee bound".
 fee_wei = "1431000000000000000"
 # The notary_fees Safe below: `sweep` sends the accrued fees there, and

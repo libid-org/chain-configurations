@@ -216,10 +216,11 @@ verifiers in use are `libid-circuits` 0.7.1's, under its names;
 On mainnet they are `0xae0674895f5a8a63d2fa94a9e50f41152b9de50b` and
 `0xaa3e32ccd6bb0c497bf203deb3608eb986d3b571`.
 
-No chain has a Telegram verifier yet. The pinned circuits release puts
-`circuits.oidc-telegram` under `libid.circuits.oidc-telegram.0.9.0`: at
-`0x4a66bef7ee5f0de3cb5e342342b9c2ffe6ada1fb` on testnet and
-`0xd915ed9098a59dc3b1fa739733fa5f93406027e8` on mainnet.
+The pinned circuits release puts `circuits.oidc-telegram` under
+`libid.circuits.oidc-telegram.0.9.0`: at
+`0x4a66bef7ee5f0de3cb5e342342b9c2ffe6ada1fb` on testnet, where it is
+deployed, and `0xd915ed9098a59dc3b1fa739733fa5f93406027e8` on mainnet,
+where each network deploys it on its next apply.
 
 `plan --print-addresses` prints the canonical table and the addresses the
 pinned circuits release names, where a verifier deploys when no Platform
@@ -533,8 +534,7 @@ Upgrade components: `notary-service`, `proof-verifier`, `identity-registry`,
 `handle-escrow`, `google-jwt-roots`, `telegram-jwt-roots`,
 `x-platform-verifier`, `github-platform-verifier`, `google-platform-verifier`,
 `telegram-platform-verifier`; an upgrade of a contract the network does
-not declare, such as Telegram's on a mainnet file, is refused before
-anything is sent. Each is a UUPS
+not declare is refused before anything is sent. Each is a UUPS
 `upgradeToAndCall`: the entry address, its storage and its owner all
 survive, so an upgrade never moves a canonical address and never disturbs
 a registration. Each upgrade runs inside its component's own step, before
