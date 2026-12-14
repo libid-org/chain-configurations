@@ -78,9 +78,9 @@ Then two steps `Deploy.s.sol` does not have:
    registration lands, `acceptsBindings` is false for the platform and
    `bind` reverts `UnknownVersion`. Telegram launches only on a network
    whose file declares `telegram_platform_verifier` and
-   `telegram_jwt_roots`, today the testnets: elsewhere apply deploys no
-   Telegram verifier, root list or circuit verifier, and the registry
-   accepts no Telegram binding.
+   `telegram_jwt_roots`, as every file here does: on a file without them
+   apply deploys no Telegram verifier, root list or circuit verifier, and
+   the registry accepts no Telegram binding.
 
 Where a network declares one, the **ReferralSplitter** deploys right after
 the escrow. It is the fee receiver of a bind with or without a referral:
@@ -201,9 +201,6 @@ Monad, Arc and Polygon PoS,
 | `contracts.google_platform_verifier` | `0x731f3943879ccf40a21a7b84e9b7ec01776cb9cc` |
 | `contracts.telegram_jwt_roots` | `0x0fb0995d80d91c7d529ccacee0e8c9b68645e714` |
 | `contracts.telegram_platform_verifier` | `0xccfe178d593d8dd04920c36763ac7cc69999b9d4` |
-
-No mainnet file declares the two Telegram keys yet; those are the addresses
-they take once one does.
 
 The circuit verifiers go through the same factory but are not in that
 table and not in any network file: their names carry the circuits release
