@@ -16,7 +16,8 @@
 //! fixed `CREATE2_DEPLOYER_FUNDING_WEI` the deployer sends it, a transfer held
 //! to the cap like any other.
 //!
-//! Any other `eth_send*` method is refused, its fee unread. A dev chain's
+//! Any other `eth_send*` method is refused, its fee unread, and so is any
+//! method that differs from `eth_send` only in letter case. A dev chain's
 //! `eth_sendTransaction` passes: the node signs that one with an account it
 //! holds, not the deployer. Methods that send nothing pass unchanged.
 
@@ -55,7 +56,7 @@ use tower::{
 /// The method that carries a signed transaction, and the prefix of the ones
 /// named after it.
 const SEND_RAW: &str = "eth_sendRawTransaction";
-/// The prefix of every method that sends.
+/// The prefix of every method that sends, in any letter case.
 const SEND: &str = "eth_send";
 /// The send a dev chain's node signs itself.
 const SEND_UNSIGNED: &str = "eth_sendTransaction";
@@ -82,7 +83,10 @@ impl FeeCap {
     /// sends by a method whose fee it does not read.
     pub fn check(&self, request: &SerializedRequest) -> Result<(), TransportError> {
         let method = request.method();
-        if !method.starts_with(SEND) || method == SEND_UNSIGNED {
+        let sends = method
+            .get(..SEND.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SEND));
+        if !sends || method == SEND_UNSIGNED {
             return Ok(());
         }
         if !method.starts_with(SEND_RAW) {
