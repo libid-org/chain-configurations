@@ -1,6 +1,7 @@
 //! A JSON-RPC endpoint in front of anvil that answers one kind of request
-//! the way a load-balanced production endpoint can get it wrong. Every
-//! other request passes through unchanged.
+//! the way a load-balanced production endpoint can get it wrong, or refuses
+//! every request as a provider can. Every other request passes through
+//! unchanged.
 
 use std::{
     convert::Infallible,
@@ -43,9 +44,13 @@ use hyper::{
     },
     server::conn::http1,
     service::service_fn,
+    StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use serde::Deserialize;
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use serde_json::value::{
     to_raw_value,
     RawValue,
@@ -83,6 +88,10 @@ pub enum Skew {
     /// `eth_feeHistory` quotes every base fee this many times over, so a
     /// fee filled from it is that many times what the chain charges.
     BaseFeeTimes(u128),
+    /// Every request is answered, at this status and without reaching the
+    /// upstream, with a JSON-RPC error whose message names the path and
+    /// query it was sent to and whose data holds the whole URL.
+    Refuse(StatusCode),
 }
 
 /// The endpoint, serving until it is dropped.
@@ -100,6 +109,7 @@ impl SkewedRpc {
             node: ProviderBuilder::new().connect_http(upstream).erased(),
             skew,
             unseen: Arc::new(AtomicU32::new(0)),
+            origin: endpoint.clone(),
         };
         let server = tokio::spawn(async move {
             loop {
@@ -109,15 +119,24 @@ impl SkewedRpc {
                     let service = service_fn(move |request: hyper::Request<Incoming>| {
                         let upstream = upstream.clone();
                         async move {
+                            let asked = request
+                                .uri()
+                                .path_and_query()
+                                .map(ToString::to_string)
+                                .unwrap_or_default();
                             let body = request
                                 .into_body()
                                 .collect()
                                 .await
                                 .expect("request body")
                                 .to_bytes();
-                            Ok::<_, Infallible>(hyper::Response::new(Full::new(
-                                upstream.answer(&body).await,
-                            )))
+                            let (status, answer) = upstream.answer(&body, &asked).await;
+                            let response = hyper::Response::builder()
+                                .status(status)
+                                .header("content-type", "application/json")
+                                .body(Full::new(answer))
+                                .expect("response builds");
+                            Ok::<_, Infallible>(response)
                         }
                     });
                     http1::Builder::new()
@@ -140,6 +159,12 @@ impl Drop for SkewedRpc {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+/// The data of a [`Skew::Refuse`] error: the URL the request was sent to.
+#[derive(Serialize)]
+struct Asked {
+    url: String,
 }
 
 /// A JSON-RPC request, its `params` left out by a method that takes none.
@@ -168,23 +193,42 @@ struct Upstream {
     skew: Skew,
     /// Reads at a named block answered `header not found` so far.
     unseen: Arc<AtomicU32>,
+    /// `http://127.0.0.1:<port>`, the endpoint's own origin.
+    origin: String,
 }
 
 impl Upstream {
-    /// The upstream's answer to `body`, skewed.
-    async fn answer(&self, body: &[u8]) -> Bytes {
+    /// The upstream's answer to `body`, sent to the path and query `asked`,
+    /// skewed, with its HTTP status.
+    async fn answer(&self, body: &[u8], asked: &str) -> (StatusCode, Bytes) {
         let mut call: Call = serde_json::from_slice(body).expect("a JSON-RPC request");
+        if let Skew::Refuse(status) = self.skew {
+            let refusal = ErrorPayload {
+                code: -32601,
+                message: format!("no route for {asked}").into(),
+                data: Some(
+                    to_raw_value(&Asked {
+                        url: format!("{}{asked}", self.origin),
+                    })
+                    .expect("data serializes"),
+                ),
+            };
+            return (status, reply(call.id, ResponsePayload::Failure(refusal)));
+        }
         if let Some((_, at)) = READS.iter().find(|(method, _)| *method == call.method) {
             match (self.skew, call.named_block(*at)) {
                 (Skew::LatestBehind, None) => self.lag(&mut call.params, *at).await,
                 (Skew::UnseenBlock(reads), Some(_)) if self.unseen(reads) => {
-                    return reply(
-                        call.id,
-                        ResponsePayload::Failure(ErrorPayload {
-                            code: -32000,
-                            message: "header not found".into(),
-                            data: None,
-                        }),
+                    return (
+                        StatusCode::OK,
+                        reply(
+                            call.id,
+                            ResponsePayload::Failure(ErrorPayload {
+                                code: -32000,
+                                message: "header not found".into(),
+                                data: None,
+                            }),
+                        ),
                     );
                 }
                 _ => {}
@@ -200,7 +244,7 @@ impl Upstream {
             Err(RpcError::ErrorResp(error)) => ResponsePayload::Failure(error),
             Err(e) => panic!("upstream {}: {e}", call.method),
         };
-        reply(call.id, payload)
+        (StatusCode::OK, reply(call.id, payload))
     }
 
     /// Whether this read at a named block is one of the first `reads`,

@@ -11,6 +11,7 @@
 //! every address stays a function of the file's declarations.
 
 use std::{
+    cmp::Reverse,
     fmt,
     task::{
         Context as TaskContext,
@@ -224,7 +225,8 @@ impl RpcEndpoint {
 
     /// The parts of the URL a key may ride in, longest first, each with
     /// its placeholder: the path and query together, the path, the query,
-    /// then each path segment and query value of [`KEY_CHARS`] or more.
+    /// the password, and each path segment, query value and user name of
+    /// [`KEY_CHARS`] or more.
     fn keyed_parts(&self) -> Vec<(&str, &'static str)> {
         let path = self.url.path();
         let query = self.url.query().unwrap_or_default();
@@ -243,10 +245,13 @@ impl RpcEndpoint {
         parts.extend(
             segments
                 .chain(values)
+                .chain([self.url.username()])
                 .filter(|part| part.chars().count() >= KEY_CHARS)
+                .chain(self.url.password())
                 .map(|part| (part, "<key>")),
         );
         parts.retain(|(part, _)| !part.is_empty() && *part != "/");
+        parts.sort_by_key(|(part, _)| Reverse(part.len()));
         parts
     }
 }
@@ -316,10 +321,12 @@ impl EndpointTransport {
             ResponsePacket::Single(response) => {
                 ResponsePacket::Single(self.response_by_origin(response))
             }
-            ResponsePacket::Batch(responses) => responses
-                .into_iter()
-                .map(|response| self.response_by_origin(response))
-                .collect(),
+            ResponsePacket::Batch(responses) => ResponsePacket::Batch(
+                responses
+                    .into_iter()
+                    .map(|response| self.response_by_origin(response))
+                    .collect(),
+            ),
         }
     }
 
@@ -395,6 +402,8 @@ impl Service<RequestPacket> for EndpointTransport {
 
 #[cfg(test)]
 mod tests {
+    use alloy::rpc::json_rpc::Id;
+
     use super::*;
 
     fn config(rpc_url: &str) -> NetworkConfig {
@@ -447,6 +456,64 @@ mod tests {
         for secret in ["4ba1ed2eKEY", "TOKEN", "/v2/"] {
             assert!(!rpc.describe().contains(secret), "{}", rpc.describe());
         }
+    }
+
+    /// A batch of one answer stays a batch, its error named by origin.
+    #[test]
+    fn a_batch_of_one_stays_a_batch() {
+        let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        let transport = EndpointTransport {
+            http: Http::new(rpc.url.clone()),
+            endpoint: rpc,
+        };
+        let refused = Response {
+            id: Id::Number(1),
+            payload: ResponsePayload::Failure(ErrorPayload {
+                code: -32601,
+                message: "no route for /v2/4ba1ed2eKEY".into(),
+                data: None,
+            }),
+        };
+        let ResponsePacket::Batch(answers) =
+            transport.packet_by_origin(ResponsePacket::Batch(vec![refused]))
+        else {
+            panic!("a batch of one came back as a single answer");
+        };
+        let [answer] = answers.as_slice() else {
+            panic!("one answer in, {} out", answers.len());
+        };
+        let ResponsePayload::Failure(error) = &answer.payload else {
+            panic!("the error became a success");
+        };
+        assert_eq!(error.message, "no route for <path>");
+    }
+
+    /// The URL's password, and a user name long enough to be a key, are
+    /// replaced where a server echoes them.
+    #[test]
+    fn userinfo_is_replaced() {
+        let keyed = "https://user0123456:s3cret@eth-sepolia.example/v2";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        assert_eq!(
+            rpc.named_by_origin("auth failed for user0123456:s3cret"),
+            "auth failed for <key>:<key>"
+        );
+    }
+
+    /// A key that starts a longer query value is replaced as part of that
+    /// value, so no tail of the value is left.
+    #[test]
+    fn a_key_that_starts_a_longer_value_is_replaced_whole() {
+        let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=4ba1ed2eKEYLONGER";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        assert_eq!(
+            rpc.named_by_origin("invalid token 4ba1ed2eKEYLONGER for 4ba1ed2eKEY"),
+            "invalid token <key> for <key>"
+        );
     }
 
     /// The text a server or reqwest writes into an error names the endpoint
