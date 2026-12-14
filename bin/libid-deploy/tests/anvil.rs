@@ -1851,6 +1851,33 @@ async fn rpc_override_never_falls_back_to_the_file() {
     );
 }
 
+/// A transport error names the endpoint by its origin alone: plan's and
+/// apply's errors hold neither the path nor the query of the URL, where a
+/// private endpoint carries its key.
+#[tokio::test]
+async fn a_transport_error_names_the_endpoint_by_its_origin() {
+    let origin = closed_endpoint();
+    let keyed = format!("{origin}/v2/PATH-MARKER?key=QUERY-MARKER");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &origin);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let rpc = override_rpc(&cfg, &keyed);
+
+    let plan = Plan::build(&cfg, &rpc)
+        .await
+        .expect_err("nothing listens at the endpoint");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+        .await
+        .err()
+        .expect("nothing listens at the endpoint");
+    for error in [plan, apply] {
+        let text = format!("{error:#} {error:?}");
+        assert!(text.contains(&origin), "{text}");
+        assert!(!text.contains("MARKER"), "{text}");
+    }
+}
+
 /// The override changes where the calls go, not which chain the file
 /// describes: an anvil on another chain id is refused with the file's
 /// number, and nothing is sent.

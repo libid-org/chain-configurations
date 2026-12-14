@@ -380,14 +380,15 @@ impl<'a> Applier<'a> {
         // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
         // block, retried while the backend lacks it: a load-balanced endpoint
         // can answer `latest` from a backend one block behind.
-        let client = ClientBuilder::default()
-            .layer(FeeCap::new(
-                cfg.network.name.clone(),
-                cfg.network.max_fee_per_gas,
-            ))
-            .layer(Landed::default())
-            .layer(Landed::retry())
-            .http(rpc.url().clone());
+        let client = rpc.client(
+            ClientBuilder::default()
+                .layer(FeeCap::new(
+                    cfg.network.name.clone(),
+                    cfg.network.max_fee_per_gas,
+                ))
+                .layer(Landed::default())
+                .layer(Landed::retry()),
+        );
         let provider = ProviderBuilder::new()
             .wallet(wallet)
             .connect_client(client)

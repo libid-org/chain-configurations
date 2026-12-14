@@ -26,6 +26,7 @@ use alloy::{
         Provider,
         ProviderBuilder,
     },
+    rpc::client::ClientBuilder,
 };
 use anyhow::{
     anyhow,
@@ -189,7 +190,7 @@ impl Plan {
     /// Compare the desired state with the chain behind `rpc`.
     pub async fn build(cfg: &NetworkConfig, rpc: &RpcEndpoint) -> Result<Self> {
         let provider = ProviderBuilder::new()
-            .connect_http(rpc.url().clone())
+            .connect_client(rpc.client(ClientBuilder::default()))
             .erased();
         let chain_id_actual = provider.get_chain_id().await.map_err(|e| {
             anyhow!("failed to read the chain id from {}: {e}", rpc.describe())
