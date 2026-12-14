@@ -13,6 +13,11 @@ on:
   push:
     branches: [main]
 
+# Neither job writes: the tests run the checked-out code with a token that
+# can only read.
+permissions:
+  contents: read
+
 concurrency:
   # Superseded pushes stop burning minutes immediately.
   group: ci-${{ github.head_ref || github.ref }}
