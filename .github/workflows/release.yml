@@ -28,8 +28,8 @@ on:
     types: [published]
 
 permissions:
-  # softprops/action-gh-release uploads assets with the default token.
-  contents: write
+  # Each job names what it writes; one added later reads only.
+  contents: read
 
 env:
   RUSTFLAGS: "-D warnings"
@@ -60,6 +60,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # anvil for the integration tests.
       - id: foundry
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
@@ -107,8 +109,10 @@ jobs:
       run:
         shell: bash
     timeout-minutes: 45
-    # Job permissions replace the workflow's: the upload writes the release,
-    # and the attestation needs the OIDC token and the attestations write.
+    # Job permissions replace the workflow's: the upload
+    # (softprops/action-gh-release, with the default token) writes the
+    # release, and the attestation needs the OIDC token and the attestations
+    # write.
     permissions:
       contents: write
       id-token: write
@@ -174,8 +178,10 @@ jobs:
     needs: checks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    # Job permissions replace the workflow's: the upload writes the release,
-    # and the attestation needs the OIDC token and the attestations write.
+    # Job permissions replace the workflow's: the upload
+    # (softprops/action-gh-release, with the default token) writes the
+    # release, and the attestation needs the OIDC token and the attestations
+    # write.
     permissions:
       contents: write
       id-token: write
