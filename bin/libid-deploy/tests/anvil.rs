@@ -14,7 +14,6 @@
 //! addresses the file declared before the chain even existed. The rest run
 //! on anvil's predeployed deployer, as on every chain the stack runs on.
 
-mod erring_rpc;
 mod skewed_rpc;
 
 use std::{
@@ -58,7 +57,6 @@ use alloy::{
         SolValue,
     },
 };
-use erring_rpc::ErringRpc;
 use hyper::StatusCode;
 use libid_contracts::{
     bindings::{
@@ -1887,7 +1885,8 @@ async fn a_transport_error_names_the_endpoint_by_its_origin() {
 #[tokio::test]
 async fn a_json_rpc_error_names_the_endpoint_by_its_origin() {
     for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
-        let endpoint = ErringRpc::start(status).await;
+        let upstream = closed_endpoint().parse().expect("a URL");
+        let endpoint = SkewedRpc::start(upstream, Skew::Refuse(status)).await;
         let origin = endpoint.endpoint();
         let keyed = format!("{origin}/v2/PATH-MARKER?key=QUERY-MARKER");
         let dir = tempfile::tempdir().expect("tempdir");
