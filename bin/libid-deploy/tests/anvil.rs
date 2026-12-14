@@ -14,6 +14,7 @@
 //! addresses the file declared before the chain even existed. The rest run
 //! on anvil's predeployed deployer, as on every chain the stack runs on.
 
+mod erring_rpc;
 mod skewed_rpc;
 
 use std::{
@@ -57,6 +58,8 @@ use alloy::{
         SolValue,
     },
 };
+use erring_rpc::ErringRpc;
+use hyper::StatusCode;
 use libid_contracts::{
     bindings::{
         ceremony::{
@@ -1875,6 +1878,37 @@ async fn a_transport_error_names_the_endpoint_by_its_origin() {
         let text = format!("{error:#} {error:?}");
         assert!(text.contains(&origin), "{text}");
         assert!(!text.contains("MARKER"), "{text}");
+    }
+}
+
+/// A JSON-RPC error the endpoint answers, on a success status and an error
+/// one, reaches plan's and apply's errors with the endpoint named by its
+/// origin, in its message and its data.
+#[tokio::test]
+async fn a_json_rpc_error_names_the_endpoint_by_its_origin() {
+    for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
+        let endpoint = ErringRpc::start(status).await;
+        let origin = endpoint.endpoint();
+        let keyed = format!("{origin}/v2/PATH-MARKER?key=QUERY-MARKER");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_network_file(dir.path(), origin);
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let rpc = override_rpc(&cfg, &keyed);
+
+        let plan = Plan::build(&cfg, &rpc)
+            .await
+            .expect_err("the endpoint refuses every call");
+        let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+        let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+            .await
+            .err()
+            .expect("the endpoint refuses every call");
+        for error in [plan, apply] {
+            let text = format!("{error:#} {error:?}");
+            assert!(text.contains("no route for <path>"), "{status}: {text}");
+            assert!(text.contains(origin), "{status}: {text}");
+            assert!(!text.contains("MARKER"), "{status}: {text}");
+        }
     }
 }
 
