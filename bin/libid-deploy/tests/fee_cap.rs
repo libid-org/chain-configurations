@@ -177,6 +177,27 @@ fn a_send_method_whose_fee_it_does_not_read_is_refused() {
     );
 }
 
+/// A send method spelled in another letter case is refused, its fee
+/// unread, like any send whose fee the cap does not read.
+#[test]
+fn a_send_method_in_another_letter_case_is_refused() {
+    for method in [
+        "ETH_sendRawTransaction",
+        "eth_SendRawTransaction",
+        "Eth_sendRawTransactionSync",
+        "eth_SendTransaction",
+    ] {
+        let message = FeeCap::new("base", CAP)
+            .check(&send_raw_as(method, &eip1559(1)))
+            .expect_err(method)
+            .to_string();
+        assert!(
+            message.contains(&format!("base: refusing {method}")),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn a_dev_chain_unsigned_send_passes() {
     let request = Request::new("eth_sendTransaction", 1u64.into(), ())
