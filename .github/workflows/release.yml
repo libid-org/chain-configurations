@@ -54,6 +54,10 @@ jobs:
     name: Checks
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Job permissions replace the workflow's: the tests run the checked-out
+    # code with a token that can only read.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # anvil for the integration tests.
