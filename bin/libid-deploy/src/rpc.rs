@@ -10,12 +10,45 @@
 //! moves: the declared chain id is enforced against whatever answers, and
 //! every address stays a function of the file's declarations.
 
-use alloy::providers::Provider;
+use std::task::{
+    Context as TaskContext,
+    Poll,
+};
+
+use alloy::{
+    providers::Provider,
+    rpc::{
+        client::{
+            ClientBuilder,
+            RpcClient,
+        },
+        json_rpc::{
+            RequestPacket,
+            ResponsePacket,
+        },
+    },
+    transports::{
+        http::{
+            reqwest,
+            Http,
+        },
+        HttpError,
+        IntoBoxTransport,
+        RpcError,
+        TransportError,
+        TransportErrorKind,
+        TransportFut,
+    },
+};
 use anyhow::{
     anyhow,
     bail,
     Context,
     Result,
+};
+use tower::{
+    Layer,
+    Service,
 };
 use url::Url;
 
@@ -116,9 +149,28 @@ impl RpcEndpoint {
         })
     }
 
-    /// The endpoint to connect to.
-    pub fn url(&self) -> &Url {
+    /// The endpoint's whole URL, key included.
+    #[cfg(test)]
+    fn url(&self) -> &Url {
         &self.url
+    }
+
+    /// The client every command talks to this endpoint through: `layers`,
+    /// outermost first, over an [`EndpointTransport`].
+    pub fn client<L>(&self, layers: ClientBuilder<L>) -> RpcClient
+    where
+        L: Layer<EndpointTransport>,
+        L::Service: IntoBoxTransport,
+    {
+        let http = Http::new(self.url.clone());
+        let is_local = http.guess_local();
+        layers.transport(
+            EndpointTransport {
+                http,
+                endpoint: self.clone(),
+            },
+            is_local,
+        )
     }
 
     /// Whether `--rpc-url` named the endpoint.
@@ -147,6 +199,73 @@ impl RpcEndpoint {
             }
             Source::File => format!("{} (network.rpc_url)", self.origin()),
         }
+    }
+}
+
+/// The HTTP transport to one endpoint, whose errors name the endpoint by
+/// its origin. reqwest writes the whole URL into an error, and the
+/// provider's retry layer copies an error's text into its own, so the
+/// mapping sits under every layer.
+#[derive(Clone, Debug)]
+pub struct EndpointTransport {
+    http: Http<reqwest::Client>,
+    endpoint: RpcEndpoint,
+}
+
+impl EndpointTransport {
+    /// `error` with the endpoint named by its origin: a reqwest error
+    /// without its URL, and an HTTP error's body with the URL replaced.
+    fn by_origin(&self, error: TransportError) -> TransportError {
+        match error {
+            RpcError::Transport(TransportErrorKind::Custom(custom)) => {
+                match custom.downcast::<reqwest::Error>() {
+                    Ok(error) => TransportErrorKind::custom(error.without_url()),
+                    Err(custom) => {
+                        RpcError::Transport(TransportErrorKind::Custom(custom))
+                    }
+                }
+            }
+            RpcError::Transport(TransportErrorKind::HttpError(error)) => {
+                RpcError::Transport(TransportErrorKind::HttpError(
+                    self.body_by_origin(error),
+                ))
+            }
+            RpcError::Transport(TransportErrorKind::HttpErrorWithRetryAfter {
+                error,
+                retry_after,
+            }) => RpcError::Transport(TransportErrorKind::HttpErrorWithRetryAfter {
+                error: self.body_by_origin(error),
+                retry_after,
+            }),
+            error => error,
+        }
+    }
+
+    /// `error` with each copy of the endpoint's URL in its body replaced by
+    /// the origin: a body that failed to read carries reqwest's error text.
+    fn body_by_origin(&self, error: HttpError) -> HttpError {
+        HttpError {
+            status: error.status,
+            body: error
+                .body
+                .replace(self.endpoint.url.as_str(), &self.endpoint.origin()),
+        }
+    }
+}
+
+impl Service<RequestPacket> for EndpointTransport {
+    type Response = ResponsePacket;
+    type Error = TransportError;
+    type Future = TransportFut<'static>;
+
+    fn poll_ready(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<(), Self::Error>> {
+        self.http.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: RequestPacket) -> Self::Future {
+        let sent = self.http.call(request);
+        let transport = self.clone();
+        Box::pin(async move { sent.await.map_err(|error| transport.by_origin(error)) })
     }
 }
 
@@ -203,6 +322,28 @@ mod tests {
         );
         for secret in ["4ba1ed2eKEY", "TOKEN", "/v2/"] {
             assert!(!rpc.describe().contains(secret), "{}", rpc.describe());
+        }
+    }
+
+    /// An HTTP error whose body holds the endpoint's URL, as a body that
+    /// failed to read holds reqwest's error text, names it by its origin.
+    #[test]
+    fn an_http_error_body_names_the_endpoint_by_its_origin() {
+        let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        let transport = EndpointTransport {
+            http: Http::new(rpc.url().clone()),
+            endpoint: rpc,
+        };
+        let error = transport.by_origin(TransportErrorKind::http_error(
+            502,
+            format!("<failed to read response body: error decoding response body for url ({keyed})>"),
+        ));
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("https://eth-sepolia.example"), "{text}");
+        for secret in ["4ba1ed2eKEY", "TOKEN", "/v2/"] {
+            assert!(!text.contains(secret), "{text}");
         }
     }
 
