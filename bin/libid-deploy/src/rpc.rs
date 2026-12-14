@@ -11,6 +11,7 @@
 //! every address stays a function of the file's declarations.
 
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     fmt,
     task::{
@@ -53,6 +54,7 @@ use anyhow::{
     Context,
     Result,
 };
+use percent_encoding::percent_decode_str;
 use serde_json::value::RawValue;
 use tower::{
     Layer,
@@ -218,7 +220,7 @@ impl RpcEndpoint {
     fn named_by_origin(&self, text: &str) -> String {
         let mut named = text.replace(self.url.as_str(), &self.origin());
         for (part, placeholder) in self.keyed_parts() {
-            named = named.replace(part, placeholder);
+            named = named.replace(part.as_ref(), placeholder);
         }
         named
     }
@@ -226,34 +228,46 @@ impl RpcEndpoint {
     /// The parts of the URL a key may ride in, longest first, each with
     /// its placeholder: the path and query together, the path, the query,
     /// the user name and password together, and each path segment, query
-    /// value, user name and password of [`KEY_CHARS`] or more.
-    fn keyed_parts(&self) -> Vec<(&str, &'static str)> {
+    /// value, user name and password of [`KEY_CHARS`] or more. Each part
+    /// comes as written in the URL and, where it differs, percent-decoded,
+    /// as a server may echo it.
+    fn keyed_parts(&self) -> Vec<(Cow<'_, str>, &'static str)> {
         let path = self.url.path();
         let query = self.url.query().unwrap_or_default();
-        let segments = path.split('/');
-        let values = query
-            .split('&')
-            .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
-        let mut parts = vec![
+        let userinfo = self
+            .url
+            .password()
+            .map(|_| &self.url[Position::BeforeUsername..Position::AfterPassword]);
+        let whole = [
             (
                 &self.url[Position::BeforePath..Position::AfterQuery],
                 "<path>",
             ),
             (path, "<path>"),
             (query, "<query>"),
-        ];
-        parts.extend(
-            segments
-                .chain(values)
-                .chain([self.url.username()])
-                .chain(self.url.password())
-                .filter(|part| part.chars().count() >= KEY_CHARS)
-                .chain(self.url.password().map(|_| {
-                    &self.url[Position::BeforeUsername..Position::AfterPassword]
-                }))
-                .map(|part| (part, "<key>")),
-        );
-        parts.retain(|(part, _)| !part.is_empty() && *part != "/");
+        ]
+        .into_iter()
+        .chain(userinfo.map(|userinfo| (userinfo, "<key>")))
+        .map(|(part, placeholder)| (part, placeholder, 1));
+        let values = query
+            .split('&')
+            .map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
+        let keys = path
+            .split('/')
+            .chain(values)
+            .chain([self.url.username()])
+            .chain(self.url.password())
+            .map(|part| (part, "<key>", KEY_CHARS));
+        let mut parts = Vec::new();
+        for (part, placeholder, shortest) in whole.chain(keys) {
+            let decoded = percent_decode_str(part).decode_utf8_lossy();
+            let decoded = (decoded != part).then(|| Cow::Owned(decoded.into_owned()));
+            for spelling in [Cow::Borrowed(part)].into_iter().chain(decoded) {
+                if spelling.chars().count() >= shortest && spelling != "/" {
+                    parts.push((spelling, placeholder));
+                }
+            }
+        }
         parts.sort_by_key(|(part, _)| Reverse(part.len()));
         parts
     }
@@ -511,6 +525,19 @@ mod tests {
             rpc.named_by_origin("bad password longpassword1 for u"),
             "bad password <key> for u"
         );
+    }
+
+    /// A part written percent-encoded in the URL is replaced in both its
+    /// spellings, as written and decoded.
+    #[test]
+    fn a_percent_encoded_part_is_replaced_decoded_too() {
+        let keyed = "https://ab%2Dcd:pa%2Dss@eth-sepolia.example/v2/4ba1ed2e%2DKEY?token=TOKEN%2DVALUE";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        let named = rpc.named_by_origin(
+            "no project 4ba1ed2e-KEY or 4ba1ed2e%2DKEY, token TOKEN-VALUE, for ab-cd:pa-ss",
+        );
+        assert_eq!(named, "no project <key> or <key>, token <key>, for <key>");
     }
 
     /// A key that starts a longer query value is replaced as part of that
