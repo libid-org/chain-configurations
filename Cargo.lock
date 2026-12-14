@@ -3272,6 +3272,7 @@ dependencies = [
  "libid-contracts",
  "libid-identity",
  "libid-profiles",
+ "percent-encoding",
  "serde",
  "serde_json",
  "serde_with",
