@@ -10,9 +10,12 @@
 //! moves: the declared chain id is enforced against whatever answers, and
 //! every address stays a function of the file's declarations.
 
-use std::task::{
-    Context as TaskContext,
-    Poll,
+use std::{
+    fmt,
+    task::{
+        Context as TaskContext,
+        Poll,
+    },
 };
 
 use alloy::{
@@ -23,6 +26,7 @@ use alloy::{
             RpcClient,
         },
         json_rpc::{
+            ErrorPayload,
             RequestPacket,
             ResponsePacket,
         },
@@ -50,7 +54,10 @@ use tower::{
     Layer,
     Service,
 };
-use url::Url;
+use url::{
+    Position,
+    Url,
+};
 
 use crate::config::NetworkConfig;
 
@@ -72,25 +79,26 @@ impl<P: Provider> DevChain for P {
     }
 }
 
-/// Parse an HTTP(S) JSON-RPC URL; `label` names its source in the error.
-/// The transport is HTTP only, so any other scheme is rejected here rather
-/// than at the first request.
+/// Parse an HTTP(S) JSON-RPC URL. A refusal names `label`, the URL's
+/// source, and what is wrong with it, never the value, which may carry a
+/// key. The transport is HTTP only, so any other scheme is rejected here
+/// rather than at the first request.
 pub fn parse_rpc_url(raw: &str, label: &str) -> Result<Url> {
     let url: Url = raw
         .trim()
         .parse()
-        .map_err(|e| anyhow!("invalid {label} {raw:?}: {e}"))?;
+        .map_err(|e| anyhow!("invalid {label}: {e}"))?;
     match url.scheme() {
         "http" | "https" => Ok(url),
         scheme => bail!(
-            "invalid {label} {raw:?}: scheme '{scheme}' is not http or https — \
+            "invalid {label}: scheme '{scheme}' is not http or https — \
              libid-deploy speaks JSON-RPC over HTTP"
         ),
     }
 }
 
 /// The endpoint one command talks to, and where that choice came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RpcEndpoint {
     url: Url,
     source: Source,
@@ -149,12 +157,6 @@ impl RpcEndpoint {
         })
     }
 
-    /// The endpoint's whole URL, key included.
-    #[cfg(test)]
-    fn url(&self) -> &Url {
-        &self.url
-    }
-
     /// The client every command talks to this endpoint through: `layers`,
     /// outermost first, over an [`EndpointTransport`].
     pub fn client<L>(&self, layers: ClientBuilder<L>) -> RpcClient
@@ -200,13 +202,44 @@ impl RpcEndpoint {
             Source::File => format!("{} (network.rpc_url)", self.origin()),
         }
     }
+
+    /// `text` with the endpoint's URL named by its origin, and each copy of
+    /// its path and query on their own, where a key rides, replaced too: an
+    /// error page may echo the path it was asked for without the host.
+    fn named_by_origin(&self, text: &str) -> String {
+        let path = self.url.path();
+        let query = self.url.query().filter(|query| !query.is_empty());
+        let mut named = text.replace(self.url.as_str(), &self.origin());
+        if query.is_some() {
+            named = named.replace(
+                &self.url[Position::BeforePath..Position::AfterQuery],
+                "<path>",
+            );
+        }
+        if path != "/" {
+            named = named.replace(path, "<path>");
+        }
+        if let Some(query) = query {
+            named = named.replace(query, "<query>");
+        }
+        named
+    }
+}
+
+/// An endpoint prints as [`RpcEndpoint::describe`] does, by origin.
+impl fmt::Debug for RpcEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RpcEndpoint")
+            .field(&self.describe())
+            .finish()
+    }
 }
 
 /// The HTTP transport to one endpoint, whose errors name the endpoint by
 /// its origin. reqwest writes the whole URL into an error, and the
 /// provider's retry layer copies an error's text into its own, so the
 /// mapping sits under every layer.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EndpointTransport {
     http: Http<reqwest::Client>,
     endpoint: RpcEndpoint,
@@ -214,7 +247,9 @@ pub struct EndpointTransport {
 
 impl EndpointTransport {
     /// `error` with the endpoint named by its origin: a reqwest error
-    /// without its URL, and an HTTP error's body with the URL replaced.
+    /// without its URL, and the text of an HTTP error's body, of a body
+    /// that is not JSON-RPC and of an error the body holds, each
+    /// [named by origin](RpcEndpoint::named_by_origin).
     fn by_origin(&self, error: TransportError) -> TransportError {
         match error {
             RpcError::Transport(TransportErrorKind::Custom(custom)) => {
@@ -237,19 +272,34 @@ impl EndpointTransport {
                 error: self.body_by_origin(error),
                 retry_after,
             }),
+            RpcError::DeserError { err, text } => RpcError::DeserError {
+                err,
+                text: self.endpoint.named_by_origin(&text),
+            },
+            RpcError::ErrorResp(payload) => RpcError::ErrorResp(ErrorPayload {
+                message: self.endpoint.named_by_origin(&payload.message).into(),
+                ..payload
+            }),
             error => error,
         }
     }
 
-    /// `error` with each copy of the endpoint's URL in its body replaced by
-    /// the origin: a body that failed to read carries reqwest's error text.
+    /// `error` with its body [named by origin](RpcEndpoint::named_by_origin):
+    /// a body that failed to read carries reqwest's error text.
     fn body_by_origin(&self, error: HttpError) -> HttpError {
         HttpError {
             status: error.status,
-            body: error
-                .body
-                .replace(self.endpoint.url.as_str(), &self.endpoint.origin()),
+            body: self.endpoint.named_by_origin(&error.body),
         }
+    }
+}
+
+/// A transport prints as its endpoint does, by origin.
+impl fmt::Debug for EndpointTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EndpointTransport")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
     }
 }
 
@@ -283,7 +333,7 @@ mod tests {
     #[test]
     fn the_file_is_the_default() {
         let rpc = RpcEndpoint::resolve(&config("http://anvil:8545"), None).unwrap();
-        assert_eq!(rpc.url().as_str(), "http://anvil:8545/");
+        assert_eq!(rpc.url.as_str(), "http://anvil:8545/");
         assert!(!rpc.is_override());
         assert_eq!(rpc.describe(), "http://anvil:8545 (network.rpc_url)");
     }
@@ -296,7 +346,7 @@ mod tests {
             Some("http://127.0.0.1:8545"),
         )
         .unwrap();
-        assert_eq!(rpc.url().as_str(), "http://127.0.0.1:8545/");
+        assert_eq!(rpc.url.as_str(), "http://127.0.0.1:8545/");
         assert!(rpc.is_override());
         assert_eq!(
             rpc.describe(),
@@ -313,7 +363,7 @@ mod tests {
         let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN";
         let rpc =
             RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
-        assert_eq!(rpc.url().as_str(), keyed);
+        assert_eq!(rpc.url.as_str(), keyed);
         assert_eq!(rpc.origin(), "https://eth-sepolia.example");
         assert_eq!(
             rpc.describe(),
@@ -325,22 +375,64 @@ mod tests {
         }
     }
 
-    /// An HTTP error whose body holds the endpoint's URL, as a body that
-    /// failed to read holds reqwest's error text, names it by its origin.
+    /// The text a server or reqwest writes into an error names the endpoint
+    /// by its origin: the whole URL, a path and query echoed without the
+    /// host, an error page that is not JSON-RPC, and an error the body
+    /// holds.
     #[test]
-    fn an_http_error_body_names_the_endpoint_by_its_origin() {
+    fn an_error_body_names_the_endpoint_by_its_origin() {
         let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN";
         let rpc =
             RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
         let transport = EndpointTransport {
-            http: Http::new(rpc.url().clone()),
+            http: Http::new(rpc.url.clone()),
             endpoint: rpc,
         };
-        let error = transport.by_origin(TransportErrorKind::http_error(
-            502,
-            format!("<failed to read response body: error decoding response body for url ({keyed})>"),
-        ));
-        let text = format!("{error} {error:?}");
+        let not_json = || serde_json::from_str::<()>("<").unwrap_err();
+        for error in [
+            TransportErrorKind::http_error(
+                502,
+                format!(
+                    "<failed to read response body: error decoding response body \
+                     for url ({keyed})>"
+                ),
+            ),
+            TransportErrorKind::http_error(
+                404,
+                "Cannot POST /v2/4ba1ed2eKEY?token=TOKEN".to_string(),
+            ),
+            TransportErrorKind::http_error(
+                404,
+                "<h1>Not Found</h1><p>/v2/4ba1ed2eKEY</p>".to_string(),
+            ),
+            TransportError::deser_err(
+                not_json(),
+                "<html>no route for /v2/4ba1ed2eKEY?token=TOKEN</html>",
+            ),
+            TransportError::deser_err(
+                not_json(),
+                r#"{"code":-32000,"message":"no route for /v2/4ba1ed2eKEY?token=TOKEN"}"#,
+            ),
+        ] {
+            let error = transport.by_origin(error);
+            let text = format!("{error} {error:?}");
+            for secret in ["4ba1ed2eKEY", "TOKEN"] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+    }
+
+    /// An endpoint and its transport print by origin under `{:?}` too.
+    #[test]
+    fn debug_names_the_endpoint_by_its_origin() {
+        let keyed = "https://eth-sepolia.example/v2/4ba1ed2eKEY?token=TOKEN";
+        let rpc =
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+        let transport = EndpointTransport {
+            http: Http::new(rpc.url.clone()),
+            endpoint: rpc.clone(),
+        };
+        let text = format!("{rpc:?} {transport:?}");
         assert!(text.contains("https://eth-sepolia.example"), "{text}");
         for secret in ["4ba1ed2eKEY", "TOKEN", "/v2/"] {
             assert!(!text.contains(secret), "{text}");
@@ -353,7 +445,7 @@ mod tests {
     fn the_flag_serves_a_file_that_names_no_endpoint() {
         let rpc =
             RpcEndpoint::resolve(&config(""), Some("http://127.0.0.1:8545")).unwrap();
-        assert_eq!(rpc.url().as_str(), "http://127.0.0.1:8545/");
+        assert_eq!(rpc.url.as_str(), "http://127.0.0.1:8545/");
         assert!(rpc.is_override());
         assert_eq!(
             rpc.describe(),
@@ -389,7 +481,30 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("--rpc-url"), "{bad:?}: {err}");
-            assert!(err.contains(&format!("{bad:?}")), "{bad:?}: {err}");
+        }
+    }
+
+    /// A refused URL is named by its source and its fault alone: neither a
+    /// value that does not parse nor one with another scheme is printed.
+    #[test]
+    fn a_refused_url_is_not_printed() {
+        for (bad, fault) in [
+            ("wss://eth-sepolia.example/v2/MARKERKEY", "'wss'"),
+            (
+                "https://eth-sepolia.example:99999/v2/MARKERKEY",
+                "invalid port",
+            ),
+        ] {
+            for err in [
+                RpcEndpoint::resolve(&config("http://anvil:8545"), Some(bad)),
+                RpcEndpoint::resolve(&config(bad), None),
+            ]
+            .map(|resolved| format!("{:#}", resolved.unwrap_err()))
+            {
+                assert!(err.contains(fault), "{err}");
+                assert!(!err.contains("MARKER"), "{err}");
+                assert!(!err.contains("eth-sepolia"), "{err}");
+            }
         }
     }
 
