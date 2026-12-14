@@ -225,8 +225,8 @@ impl RpcEndpoint {
 
     /// The parts of the URL a key may ride in, longest first, each with
     /// its placeholder: the path and query together, the path, the query,
-    /// the password, and each path segment, query value and user name of
-    /// [`KEY_CHARS`] or more.
+    /// the user name and password together, and each path segment, query
+    /// value, user name and password of [`KEY_CHARS`] or more.
     fn keyed_parts(&self) -> Vec<(&str, &'static str)> {
         let path = self.url.path();
         let query = self.url.query().unwrap_or_default();
@@ -246,8 +246,11 @@ impl RpcEndpoint {
             segments
                 .chain(values)
                 .chain([self.url.username()])
-                .filter(|part| part.chars().count() >= KEY_CHARS)
                 .chain(self.url.password())
+                .filter(|part| part.chars().count() >= KEY_CHARS)
+                .chain(self.url.password().map(|_| {
+                    &self.url[Position::BeforeUsername..Position::AfterPassword]
+                }))
                 .map(|part| (part, "<key>")),
         );
         parts.retain(|(part, _)| !part.is_empty() && *part != "/");
@@ -490,16 +493,23 @@ mod tests {
         assert_eq!(error.message, "no route for <path>");
     }
 
-    /// The URL's password, and a user name long enough to be a key, are
-    /// replaced where a server echoes them.
+    /// The URL's user name and password are replaced where a server echoes
+    /// them together, and each on its own when long enough to be a key: a
+    /// short one stays where its letters stand in other words.
     #[test]
     fn userinfo_is_replaced() {
-        let keyed = "https://user0123456:s3cret@eth-sepolia.example/v2";
+        let short = "https://user0123456:pw@eth-sepolia.example/v2";
         let rpc =
-            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(keyed)).unwrap();
+            RpcEndpoint::resolve(&config("http://anvil:8545"), Some(short)).unwrap();
         assert_eq!(
-            rpc.named_by_origin("auth failed for user0123456:s3cret"),
-            "auth failed for <key>:<key>"
+            rpc.named_by_origin("auth failed for user0123456:pw, upgrade pwd"),
+            "auth failed for <key>, upgrade pwd"
+        );
+        let long = "https://u:longpassword1@eth-sepolia.example/v2";
+        let rpc = RpcEndpoint::resolve(&config("http://anvil:8545"), Some(long)).unwrap();
+        assert_eq!(
+            rpc.named_by_origin("bad password longpassword1 for u"),
+            "bad password <key> for u"
         );
     }
 
