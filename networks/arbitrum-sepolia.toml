@@ -67,8 +67,8 @@ owner = ""
 [notary_service]
 # What one attestation verification costs, in wei: 0.00018 ETH, Ethereum
 # mainnet's fee. A TLSNotary profile carries two attestations, so an X or
-# GitHub binding pays 0.00036 ETH; Google's carries none. Editing it makes
-# apply send `setFee`.
+# GitHub binding pays 0.00036 ETH; Google's and Telegram's carry none. Editing
+# it makes apply send `setFee`.
 # The agent skill's MAX bounds it: README, "The agent link's fee bound".
 fee_wei = "180000000000000"
 # The notary_fees Safe below: `sweep` sends the accrued fees there, and

@@ -3339,7 +3339,7 @@ async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
 }
 
 /// `write_network_file` without its Telegram lines: a network that does not
-/// launch Telegram, as no mainnet file does yet.
+/// launch Telegram.
 fn write_network_file_without_telegram(dir: &Path, rpc: &str) -> PathBuf {
     let path = write_network_file(dir, rpc);
     let text = std::fs::read_to_string(&path).expect("read network file");
