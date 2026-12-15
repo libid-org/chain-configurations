@@ -30,6 +30,7 @@
 //! its verification key: a release with new code must be a new address,
 //! not a silent replacement. Neither is declared in a network file.
 
+use alloy::primitives::Address;
 use libid_contracts::factory::{
     predict_address,
     FactoryGenesis,
@@ -50,6 +51,26 @@ pub struct CanonicalContract {
     /// Whether every network file declares it. An optional contract is on
     /// the networks whose file declares it, and only there.
     pub required: bool,
+}
+
+impl CanonicalContract {
+    /// Every name its key accepts: `name`, then its [`EARLIER_NAMES`].
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.name).chain(
+            EARLIER_NAMES
+                .iter()
+                .filter(move |(key, _)| *key == self.key)
+                .map(|(_, name)| *name),
+        )
+    }
+
+    /// The contract a file declaring `address` under `factory` holds: named
+    /// by whichever of its names predicts that address.
+    pub fn declared_at(self, factory: Address, address: Address) -> Option<Self> {
+        self.names()
+            .find(|name| predict_address(factory, name) == address)
+            .map(|name| Self { name, ..self })
+    }
 }
 
 /// The Notary Service proxy — deploys first; every notarized session is
@@ -79,11 +100,14 @@ pub const GITHUB_PLATFORM_VERIFIER: &str = "libid.GitHubPlatformVerifier.2";
 pub const GOOGLE_PLATFORM_VERIFIER: &str = "libid.GooglePlatformVerifier.2";
 /// The `telegram/v1` Platform Verifier proxy.
 pub const TELEGRAM_PLATFORM_VERIFIER: &str = "libid.TelegramPlatformVerifier";
-/// The referral splitter: the fee receiver of a bind, which pays a
-/// referrer's handle its share through the handle escrow. Not a proxy:
-/// its registry and escrow are constructor arguments, so a new version is a
-/// new name.
+/// The first referral splitter, `ReferralSplitter`: the fee receiver of a
+/// bind, which pays a referrer's handle its share through the handle
+/// escrow. Not a proxy: its registry and escrow are constructor arguments.
 pub const REFERRAL_SPLITTER: &str = "libid.ReferralSplitter";
+/// The upgradeable referral splitter, `ReferralSplitterV2` behind an
+/// `ERC1967Proxy`: it also takes a waived fee of one wei. Its registry and
+/// escrow are implementation immutables, so only an upgrade moves them.
+pub const REFERRAL_SPLITTER_2: &str = "libid.ReferralSplitter.2";
 
 /// Every canonical contract, in deploy order.
 pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
@@ -139,10 +163,16 @@ pub const CANONICAL_CONTRACTS: &[CanonicalContract] = &[
     },
     CanonicalContract {
         key: "referral_splitter",
-        name: REFERRAL_SPLITTER,
+        name: REFERRAL_SPLITTER_2,
         required: false,
     },
 ];
+
+/// Names a `[contracts]` key held before its current one, newest first. A
+/// network file that still declares one keeps that contract, which apply
+/// deploys and converges as before; a network that newly declares the key
+/// takes the current name.
+pub const EARLIER_NAMES: &[(&str, &str)] = &[("referral_splitter", REFERRAL_SPLITTER)];
 
 /// The canonical name for a `[contracts]` key, if the component is
 /// factory-deployed.

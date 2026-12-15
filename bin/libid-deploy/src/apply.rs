@@ -1165,6 +1165,20 @@ impl<'a> Applier<'a> {
         init_data: Bytes,
     ) -> Result<Address> {
         let implementation_code = self.artifacts.bytecode(contract)?;
+        self.deploy_named_proxy_from(name, contract, implementation_code, init_data)
+            .await
+    }
+
+    /// [`Self::deploy_named_proxy`] with the implementation deployed from
+    /// `implementation_code`: `contract`'s creation code and its constructor
+    /// arguments.
+    async fn deploy_named_proxy_from(
+        &self,
+        name: &str,
+        contract: &str,
+        implementation_code: Bytes,
+        init_data: Bytes,
+    ) -> Result<Address> {
         // Reuse before paying for an implementation nobody will point at.
         let record = LibidFactory::new(self.factory, &self.provider)
             .deployedAt(name.to_string())

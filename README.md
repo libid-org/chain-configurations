@@ -82,17 +82,28 @@ Then two steps `Deploy.s.sol` does not have:
    apply deploys no Telegram verifier, root list or circuit verifier, and
    the registry accepts no Telegram binding.
 
-Where a network declares one, the **ReferralSplitter** deploys right after
+Where a network declares one, the **referral splitter** deploys right after
 the escrow. It is the fee receiver of a bind with or without a referral:
 the registry's `bindWithFeeCall` pays it the service fee through
 `onBindFee`. It takes exactly `fee` and reverts any other amount; with a
 referral it delivers `share_bps` of the fee to the referrer's handle
-through the escrow, and the rest goes to the treasury. It is not a proxy:
-the registry and the escrow are constructor arguments, fixed for life, and
-its owner is the identity registry's owner when apply deploys it. A
-registry implementation that predates `bindWithFeeCall` never pays it, so
-apply refuses to deploy the splitter over one unless the same run upgrades
-the registry (`--upgrade identity-registry`).
+through the escrow, and the rest goes to the treasury. Its owner is the
+identity registry's owner when apply deploys it. A registry
+implementation that predates `bindWithFeeCall` never pays it, so apply
+refuses to deploy the splitter over one unless the same run upgrades the
+registry (`--upgrade identity-registry`).
+
+`contracts.referral_splitter` holds one of two splitters, told apart by
+the CREATE3 name its address predicts:
+
+| name | contract | deployed as |
+|---|---|---|
+| `libid.ReferralSplitter.2` | `ReferralSplitterV2`, which also takes a waived fee of one wei with no share | an `ERC1967Proxy` whose creation call runs `initialize` with the owner and `[referral_splitter]`, so no other caller can initialize it; the implementation takes the registry and the escrow as immutables. The name `plan --print-addresses` prints |
+| `libid.ReferralSplitter` | `ReferralSplitter`, not a proxy | one contract whose constructor takes the registry, the escrow, the owner and `[referral_splitter]` |
+
+A network moves to the upgradeable splitter by declaring its address:
+apply deploys it beside the first one, which keeps its settings and the
+shares it delivered and still takes the fee of a bind that pays it.
 
 ## The ceremony contracts
 
@@ -269,7 +280,7 @@ KMS key, which never leaves AWS.
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
 | `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `telegram_jwt_roots` and `telegram_platform_verifier` — both or neither, on a network that launches Telegram, validated the same way; `referral_splitter` — on a network that has one, validated the same way |
-| `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The constructor takes all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
+| `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero, and above one for `libid.ReferralSplitter.2`, where one wei is the waived fee: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The deploy sets all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
 | `[funding.<name>]` | input | on a chain the [funded table](#top-ups) lists: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Top-ups](#top-ups) |
@@ -608,8 +619,8 @@ no charge lets a client attaching the wrong value pass, and `WrongValue` is
 then first seen where it costs something. The deployer spec in the file is
 anvil's own published test key: `--signer` specs are classified by shape,
 so 64 hex characters is a local key and no AWS call happens. It declares the
-referral splitter, paying the `registry_fees` Safe and charging a fee of
-0.0037; apply installs the Safe contracts on the anvil and creates the
+upgradeable referral splitter, paying the `registry_fees` Safe and charging
+a fee of 0.0037; apply installs the Safe contracts on the anvil and creates the
 Safe.
 
 Its `rpc_url` is the compose service name, `http://anvil:8545`, which only
@@ -675,9 +686,11 @@ release` runs the Linux x86_64 asset of the tag its `release` input names.
   virgin anvil lands everything AT the declared addresses → second apply is
   a no-op without any flag → the file is BYTE-IDENTICAL throughout — plus
   drift repair, the handle escrow bound to the IdentityRegistry beside it,
-  the referral splitter — its deploy, a referred fee reconciled between the
-  treasury Safe and the escrow, its settings following the file, and its
-  landing with the registry upgrade that pays it — the Safes on Safe
+  the referral splitter — its deploy, `initialize` refused on its proxy and
+  implementation, a referred and a waived fee reconciled between the
+  treasury Safe and the escrow, its settings following the file, a network
+  moving from the first splitter to the upgradeable one, and its landing
+  with the registry upgrade that pays it — the Safes on Safe
   contracts apply installs, the top-ups — to the target exactly,
   once, only under `--fund`, and after every other step —
   the Platform Verifier deploy/register/rotate path, the network-invariance

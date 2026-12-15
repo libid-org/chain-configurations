@@ -1,9 +1,8 @@
 //! The referral splitter: the fee receiver of a bind, which takes exactly
 //! its fee. With a referral it pays the referrer's handle its share of the
-//! fee through the handle escrow, and the treasury the rest. The identity
-//! registry and the escrow are constructor arguments, fixed for life; its
-//! owner, the identity registry's owner when apply deploys it, keeps the
-//! settings below.
+//! fee through the handle escrow, and the treasury the rest. It comes in the
+//! two [`Version`]s a network file can declare; its owner, the identity
+//! registry's owner when apply deploys it, keeps the settings below.
 
 use std::fmt;
 
@@ -17,7 +16,10 @@ use alloy::{
         U256,
     },
     providers::Provider,
-    sol_types::SolConstructor,
+    sol_types::{
+        SolCall,
+        SolConstructor,
+    },
 };
 use anyhow::{
     anyhow,
@@ -26,12 +28,98 @@ use anyhow::{
 use libid_contracts::{
     bindings::{
         identity::IdentityRegistry,
-        referral::ReferralSplitter,
+        referral::{
+            ReferralSplitter,
+            ReferralSplitterV2,
+        },
     },
     Artifacts,
 };
 
-use crate::config::Stack;
+use crate::{
+    config::Stack,
+    names,
+};
+
+/// `ReferralSplitterV2.WAIVED`: the fee a waived bind pays, which carries no
+/// share.
+pub const WAIVED: U256 = U256::from_limbs([1, 0, 0, 0]);
+
+/// The splitter contract a network declares, told by the factory name its
+/// address carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Version {
+    /// Its factory name.
+    pub name: &'static str,
+    /// The contract its code, or its implementation's, compiles from.
+    pub contract: &'static str,
+    /// How it deploys.
+    pub shape: Shape,
+    /// The highest fee it cannot charge: zero, which the registry refuses
+    /// to pay, or [`WAIVED`], which only a waived bind pays.
+    pub fee_floor: U256,
+}
+
+/// How a splitter version deploys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// One contract whose constructor takes its registry, escrow, owner and
+    /// settings.
+    Constructor,
+    /// An `ERC1967Proxy` whose creation call sends `initialize` with its
+    /// owner and settings, to an implementation whose constructor takes its
+    /// registry and escrow.
+    Proxy,
+}
+
+impl Version {
+    /// `ReferralSplitter`.
+    pub const FIRST: Self = Self {
+        name: names::REFERRAL_SPLITTER,
+        contract: "ReferralSplitter",
+        shape: Shape::Constructor,
+        fee_floor: U256::ZERO,
+    };
+    /// `ReferralSplitterV2`, which also takes a waived fee of [`WAIVED`].
+    pub const UPGRADEABLE: Self = Self {
+        name: names::REFERRAL_SPLITTER_2,
+        contract: "ReferralSplitterV2",
+        shape: Shape::Proxy,
+        fee_floor: WAIVED,
+    };
+    const ALL: [Self; 2] = [Self::UPGRADEABLE, Self::FIRST];
+
+    /// The version deployed under the factory name `name`.
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|version| version.name == name)
+    }
+}
+
+impl Shape {
+    /// What sets a splitter's settings when apply deploys it.
+    pub fn setter(self) -> &'static str {
+        match self {
+            Self::Constructor => "the constructor",
+            Self::Proxy => "initialize",
+        }
+    }
+}
+
+/// The transactions that deploy a splitter under its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deployment {
+    /// The factory deploys this creation code.
+    Direct(Bytes),
+    /// A plain CREATE deploys the implementation from `implementation`, then
+    /// the factory deploys an `ERC1967Proxy` to it whose creation call sends
+    /// `init`.
+    Proxied {
+        /// The implementation's creation code and constructor arguments.
+        implementation: Bytes,
+        /// The `initialize` call.
+        init: Bytes,
+    },
+}
 
 /// The settings a splitter's owner changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,35 +185,67 @@ impl fmt::Display for Change {
 pub struct Splitter {
     /// Its canonical address.
     pub address: Address,
+    /// The contract at that address.
+    pub version: Version,
     /// The settings it holds.
     pub settings: Settings,
 }
 
 impl Splitter {
-    /// The creation code of the splitter paid by `stack`'s identity registry
-    /// and paying through its escrow, owned by `owner`.
-    pub fn creation_code(
+    /// How apply deploys the splitter paid by `stack`'s identity registry and
+    /// paying through its escrow, owned by `owner`.
+    pub fn deployment(
         &self,
         artifacts: &Artifacts,
         stack: &Stack,
         owner: Address,
-    ) -> Result<Bytes> {
-        let mut code = artifacts.bytecode("ReferralSplitter")?.to_vec();
-        code.extend(
-            ReferralSplitter::constructorCall {
-                registry: stack.identity_registry,
-                escrow: stack.handle_escrow,
-                owner_: owner,
-                treasury_: self.settings.treasury,
-                shareBps_: self.settings.share_bps,
-                fee_: self.settings.fee,
+    ) -> Result<Deployment> {
+        let Settings {
+            treasury,
+            share_bps,
+            fee,
+        } = self.settings;
+        let mut code = artifacts.bytecode(self.version.contract)?.to_vec();
+        Ok(match self.version.shape {
+            Shape::Constructor => {
+                code.extend(
+                    ReferralSplitter::constructorCall {
+                        registry: stack.identity_registry,
+                        escrow: stack.handle_escrow,
+                        owner_: owner,
+                        treasury_: treasury,
+                        shareBps_: share_bps,
+                        fee_: fee,
+                    }
+                    .abi_encode(),
+                );
+                Deployment::Direct(code.into())
             }
-            .abi_encode(),
-        );
-        Ok(code.into())
+            Shape::Proxy => {
+                code.extend(
+                    ReferralSplitterV2::constructorCall {
+                        registry: stack.identity_registry,
+                        escrow: stack.handle_escrow,
+                    }
+                    .abi_encode(),
+                );
+                Deployment::Proxied {
+                    implementation: code.into(),
+                    init: ReferralSplitterV2::initializeCall {
+                        owner_: owner,
+                        treasury_: treasury,
+                        shareBps_: share_bps,
+                        fee_: fee,
+                    }
+                    .abi_encode()
+                    .into(),
+                }
+            }
+        })
     }
 
-    /// What the chain holds at its address, at `block`.
+    /// What the chain holds at its address, at `block`. Both versions answer
+    /// the same getters.
     pub async fn on_chain<P: Provider>(
         &self,
         provider: &P,
@@ -149,7 +269,11 @@ impl Splitter {
             fee.call(),
         )
         .map_err(|e| {
-            anyhow!("ReferralSplitter read at {:#x} failed: {e}", self.address)
+            anyhow!(
+                "{} read at {:#x} failed: {e}",
+                self.version.contract,
+                self.address
+            )
         })?;
         Ok(OnChain {
             registry,
@@ -234,6 +358,20 @@ mod tests {
             treasury: TREASURY,
             share_bps: 3_000,
             fee: U256::from(3_700_000_000_000_000u64),
+        }
+    }
+
+    /// Every name a network file may declare its splitter under is a
+    /// version apply deploys and reads.
+    #[test]
+    fn every_splitter_name_is_a_version() {
+        let key = names::CANONICAL_CONTRACTS
+            .iter()
+            .find(|c| c.key == "referral_splitter")
+            .expect("the splitter key");
+        assert_eq!(Version::of(key.name), Some(Version::UPGRADEABLE));
+        for name in key.names() {
+            assert_eq!(Version::of(name).map(|v| v.name), Some(name));
         }
     }
 
