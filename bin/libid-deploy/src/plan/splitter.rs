@@ -25,6 +25,7 @@ use crate::{
         FeeCall,
         OnChain,
         Settings,
+        Version,
     },
 };
 
@@ -101,6 +102,8 @@ pub(crate) struct SplitterSettings {
     pub(crate) owner: Address,
     /// What the splitter holds, or holds right after apply deploys it.
     pub(crate) held: Settings,
+    /// The declared splitter contract.
+    pub(crate) version: Version,
     /// Whether apply deploys the splitter first.
     pub(crate) deploys: bool,
 }
@@ -113,10 +116,11 @@ impl From<SplitterSettings> for Item {
             deployer,
             owner,
             held,
+            version,
             deploys,
         } = check;
         let holds = if deploys {
-            format!("the constructor sets {held}")
+            format!("{} sets {held}", version.shape.setter())
         } else {
             format!("{held} on-chain")
         };
@@ -189,6 +193,7 @@ impl Planner<'_> {
                 deployer,
                 owner,
                 held,
+                version: splitter.version,
                 deploys: !present,
             }),
             Err(e) => self.push(Item::new(
@@ -240,6 +245,7 @@ mod tests {
             deployer: DEPLOYER,
             owner,
             held,
+            version: Version::UPGRADEABLE,
             deploys: false,
         })
     }
@@ -282,21 +288,24 @@ mod tests {
         );
     }
 
-    /// A new splitter's constructor sets every declared setting.
+    /// A new splitter's deploy sets every declared setting: the first
+    /// version's constructor, the upgradeable one's `initialize`.
     #[test]
     fn a_new_splitter_needs_no_call_after_its_deploy() {
-        let item = Item::from(SplitterSettings {
-            declared: declared(),
-            deployer: DEPLOYER,
-            owner: DEPLOYER,
-            held: declared(),
-            deploys: true,
-        });
-        assert_eq!(item.status, Status::Ok);
-        assert!(
-            item.detail.starts_with("the constructor sets "),
-            "{}",
-            item.detail
-        );
+        for (version, setter) in [
+            (Version::FIRST, "the constructor sets "),
+            (Version::UPGRADEABLE, "initialize sets "),
+        ] {
+            let item = Item::from(SplitterSettings {
+                declared: declared(),
+                deployer: DEPLOYER,
+                owner: DEPLOYER,
+                held: declared(),
+                version,
+                deploys: true,
+            });
+            assert_eq!(item.status, Status::Ok);
+            assert!(item.detail.starts_with(setter), "{}", item.detail);
+        }
     }
 }

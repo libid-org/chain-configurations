@@ -75,7 +75,10 @@ use libid_contracts::{
         factory::LibidFactory,
         identity::IdentityRegistry,
         proxy::IUUPSUpgradeable,
-        referral::ReferralSplitter,
+        referral::{
+            ReferralSplitter,
+            ReferralSplitterV2,
+        },
     },
     circuits::deploy_honk_verifier,
     deploy::{
@@ -99,7 +102,10 @@ use libid_deploy::{
         self,
         Circuit,
     },
-    config::NetworkConfig,
+    config::{
+        NetworkConfig,
+        Stack,
+    },
     entry_point::{
         self,
         EntryPointRelease,
@@ -118,6 +124,7 @@ use libid_deploy::{
     rpc::RpcEndpoint,
     safes,
     signer::SignerSource,
+    splitter::WAIVED,
 };
 use skewed_rpc::{
     Skew,
@@ -884,6 +891,7 @@ async fn fresh_apply_addresses_are_network_invariant() {
         let sub = dir.path().join(format!("chain{index}"));
         std::fs::create_dir_all(&sub).expect("subdir");
         let path = prefilled_network_file(&sub, &anvil.endpoint());
+        declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
         apply_with(
             &path,
             apply::Options {
@@ -2145,29 +2153,62 @@ const OTHER_SPLITTER_FEE_WEI: u64 = 4_000_000_000_000_000;
 
 /// Where the anvil #0 deployer's referral splitter lands.
 fn splitter_address() -> Address {
+    predict_address(factory_address(), names::REFERRAL_SPLITTER_2)
+}
+
+/// Where the anvil #0 deployer's first referral splitter lands.
+fn first_splitter_address() -> Address {
     predict_address(factory_address(), names::REFERRAL_SPLITTER)
 }
 
 /// Declare in the network file at `path` the referral splitter charging
 /// `fee_wei` and paying `treasury` and the referrer `share_bps`.
 fn declare_splitter(path: &Path, treasury: &str, share_bps: u16, fee_wei: u64) {
-    let body = std::fs::read_to_string(path).expect("read network file");
-    let body = body.replacen(
-        "[contracts]\n",
-        &format!(
-            "[contracts]\nreferral_splitter = \"{:#x}\"\n",
-            splitter_address()
-        ),
-        1,
-    ) + &format!(
-        r#"
+    DeclaredSplitter {
+        address: splitter_address(),
+        treasury,
+        share_bps,
+        fee_wei,
+    }
+    .write(path);
+}
+
+/// A referral splitter a test declares in a network file.
+struct DeclaredSplitter<'a> {
+    /// Its canonical address.
+    address: Address,
+    /// Where its fees go.
+    treasury: &'a str,
+    /// The referrer's part of a referred fee, in basis points.
+    share_bps: u16,
+    /// What a bind through it pays.
+    fee_wei: u64,
+}
+
+impl DeclaredSplitter<'_> {
+    /// Declare it in the network file at `path`.
+    fn write(&self, path: &Path) {
+        let Self {
+            address,
+            treasury,
+            share_bps,
+            fee_wei,
+        } = self;
+        let body = std::fs::read_to_string(path).expect("read network file");
+        let body = body.replacen(
+            "[contracts]\n",
+            &format!("[contracts]\nreferral_splitter = \"{address:#x}\"\n"),
+            1,
+        ) + &format!(
+            r#"
 [referral_splitter]
 share_bps = {share_bps}
 fee_wei = "{fee_wei}"
 treasury = "{treasury}"
 "#
-    );
-    std::fs::write(path, body).expect("write network file");
+        );
+        std::fs::write(path, body).expect("write network file");
+    }
 }
 
 /// Calls sent as any account, on anvil's word that it signed them: how a
@@ -2182,6 +2223,32 @@ trait Impersonate {
         call: C,
         value: U256,
     ) -> TransactionReceipt;
+
+    /// Pay `splitter` `paid` as `stack`'s identity registry pays a bind's
+    /// fee, for a bind on X that `referrer` referred. Both splitter versions
+    /// take the same `onBindFee`.
+    async fn pay_bind_fee(
+        &self,
+        stack: &Stack,
+        splitter: Address,
+        referrer: B256,
+        paid: U256,
+    ) -> TransactionReceipt {
+        let x = platforms::platform_id(platforms::X.key);
+        self.send_as(
+            stack.identity_registry,
+            splitter,
+            ReferralSplitter::onBindFeeCall {
+                binder: BINDER.parse().unwrap(),
+                platformId: x,
+                handleNode: B256::repeat_byte(0x0b),
+                sessionId: B256::repeat_byte(0x5e),
+                feeData: (x, referrer).abi_encode_params().into(),
+            },
+            paid,
+        )
+        .await
+    }
 }
 
 impl<P: Provider> Impersonate for P {
@@ -2220,9 +2287,11 @@ impl<P: Provider> Impersonate for P {
 
 /// The referral splitter on a virgin chain: one apply deploys it after the
 /// escrow it pays through, owned by the identity registry's owner and
-/// paying the `registry_fees` Safe. A referred fee, paid as the registry
-/// pays it, leaves the share in the escrow for the referrer's handle and
-/// the rest in the Safe, the splitter keeping nothing; a second apply sends
+/// paying the `registry_fees` Safe, initialized in its proxy's creation so
+/// neither the proxy nor its implementation takes `initialize` again. A
+/// referred fee, paid as the registry pays it, leaves the share in the
+/// escrow for the referrer's handle and the rest in the Safe; a waived fee
+/// goes to the Safe whole; the splitter keeps nothing. A second apply sends
 /// nothing and the file stays byte-identical.
 #[tokio::test]
 async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_the_escrow()
@@ -2268,7 +2337,7 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
     );
 
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    let contract = ReferralSplitter::new(splitter, &provider);
+    let contract = ReferralSplitterV2::new(splitter, &provider);
     let registry = IdentityRegistry::new(stack.identity_registry, &provider);
     assert_eq!(
         contract.REGISTRY().call().await.unwrap(),
@@ -2295,27 +2364,23 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
         .unwrap();
     let fee = U256::from(SPLITTER_FEE_WEI);
     let treasury_before = provider.get_balance(treasury).await.unwrap();
-    let receipt = provider
-        .send_as(
-            stack.identity_registry,
-            splitter,
-            ReferralSplitter::onBindFeeCall {
-                binder: BINDER.parse().unwrap(),
-                platformId: x,
-                handleNode: B256::repeat_byte(0x0b),
-                sessionId: B256::repeat_byte(0x5e),
-                feeData: (x, referrer).abi_encode_params().into(),
-            },
-            fee,
-        )
-        .await;
-    let referred = receipt
-        .decoded_log::<ReferralSplitter::Referred>()
-        .expect("a Referred log");
+    let full = provider
+        .pay_bind_fee(&stack, splitter, referrer, fee)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
     let share = fee * U256::from(3_000) / U256::from(10_000);
-    assert_eq!(referred.share, share);
+    assert_eq!((full.paid, full.share), (fee, share));
     // Outcome 0 is `Paid`: the escrow took the share.
-    assert_eq!(referred.outcome, 0);
+    assert_eq!(full.outcome, 0);
+    let waived = provider
+        .pay_bind_fee(&stack, splitter, referrer, WAIVED)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
+    assert_eq!((waived.paid, waived.share), (WAIVED, U256::ZERO));
+    // Outcome 3 is `Waived`: the treasury took the wei.
+    assert_eq!(waived.outcome, 3);
 
     let escrow = HandleEscrow::new(stack.handle_escrow, &provider);
     let native = escrow.NATIVE().call().await.unwrap();
@@ -2334,9 +2399,39 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
     );
     assert_eq!(
         provider.get_balance(treasury).await.unwrap() - treasury_before,
-        fee - share
+        fee - share + WAIVED
     );
     assert_eq!(provider.get_balance(splitter).await.unwrap(), U256::ZERO);
+
+    // Initialized at its deploy: neither the proxy nor its implementation
+    // takes `initialize` from anyone.
+    let implementation = provider
+        .implementation_of(splitter, BlockId::latest())
+        .await
+        .unwrap();
+    assert_eq!(
+        ReferralSplitterV2::new(implementation, &provider)
+            .REGISTRY()
+            .call()
+            .await
+            .unwrap(),
+        stack.identity_registry
+    );
+    for target in [splitter, implementation] {
+        let Err(err) = ReferralSplitterV2::new(target, &provider)
+            .initialize(BINDER.parse().unwrap(), BINDER.parse().unwrap(), 0, fee)
+            .from(BINDER.parse().unwrap())
+            .call()
+            .await
+        else {
+            panic!("initialize at {target:#x} went through");
+        };
+        assert!(
+            err.as_decoded_error::<ReferralSplitterV2::InvalidInitialization>()
+                .is_some(),
+            "{target:#x}: {err}"
+        );
+    }
 
     // The next run sends nothing.
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
@@ -2386,7 +2481,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
     .await;
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
     let splitter = splitter_address();
-    let contract = ReferralSplitter::new(splitter, &provider);
+    let contract = ReferralSplitterV2::new(splitter, &provider);
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
 
     write_network_file(dir.path(), &anvil.endpoint());
@@ -2421,7 +2516,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         .send_as(
             deployer,
             splitter,
-            ReferralSplitter::transferOwnershipCall {
+            ReferralSplitterV2::transferOwnershipCall {
                 newOwner: other_owner,
             },
             U256::ZERO,
@@ -2431,7 +2526,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         .send_as(
             other_owner,
             splitter,
-            ReferralSplitter::acceptOwnershipCall {},
+            ReferralSplitterV2::acceptOwnershipCall {},
             U256::ZERO,
         )
         .await;
@@ -2466,6 +2561,134 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         nonce
     );
     assert_eq!(contract.shareBps().call().await.unwrap(), 2_500);
+}
+
+/// A network on the first splitter moves to the upgradeable one by
+/// declaring its address: apply deploys it beside the first, which keeps
+/// its settings, the shares it delivered and its fee intake, so a bind a
+/// client still pays through it lands as before. Both splitters take full
+/// fees and only the upgradeable one a waived fee.
+#[tokio::test]
+async fn a_network_moves_from_the_first_splitter_to_the_upgradeable_one() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let first = first_splitter_address();
+    DeclaredSplitter {
+        address: first,
+        treasury: TREASURY,
+        share_bps: 3_000,
+        fee_wei: SPLITTER_FEE_WEI,
+    }
+    .write(&path);
+    let fresh = apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        fresh
+            .deployed
+            .contains(&("contracts.referral_splitter".to_string(), first)),
+        "{:?}",
+        fresh.deployed
+    );
+
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let stack = cfg.contracts.stack().unwrap();
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let x = platforms::platform_id(platforms::X.key);
+    let referrer = IdentityRegistry::new(stack.identity_registry, &provider)
+        .handleNodeOf(x, "alice".into())
+        .call()
+        .await
+        .unwrap();
+    let fee = U256::from(SPLITTER_FEE_WEI);
+    let share = fee * U256::from(3_000) / U256::from(10_000);
+    let pay = |splitter: Address, paid: U256| {
+        provider.pay_bind_fee(&stack, splitter, referrer, paid)
+    };
+    let referred = pay(first, fee)
+        .await
+        .decoded_log::<ReferralSplitter::Referred>()
+        .expect("a Referred log");
+    assert_eq!((referred.share, referred.outcome), (share, 0));
+
+    write_network_file(dir.path(), &anvil.endpoint());
+    declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let moving = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(
+        moving.status_of("contracts.referral_splitter"),
+        Some(Status::Deploy),
+        "{}",
+        moving.render()
+    );
+    let moved = apply_with(&path, apply::Options::default()).await;
+    let upgradeable = splitter_address();
+    assert_eq!(
+        moved.deployed,
+        [("contracts.referral_splitter".to_string(), upgradeable)]
+    );
+    assert!(moved.configured.is_empty(), "{:?}", moved.configured);
+
+    let full = pay(upgradeable, fee)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
+    assert_eq!((full.share, full.outcome), (share, 0));
+    let waived = pay(upgradeable, WAIVED)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
+    // Outcome 3 is `Waived`.
+    assert_eq!((waived.share, waived.outcome), (U256::ZERO, 3));
+
+    // The first splitter still holds its settings, and the escrow the share
+    // it delivered beside the upgradeable one's.
+    let old = ReferralSplitter::new(first, &provider);
+    assert_eq!(old.fee().call().await.unwrap(), fee);
+    assert_eq!(old.shareBps().call().await.unwrap(), 3_000);
+    assert_eq!(
+        old.treasury().call().await.unwrap(),
+        TREASURY.parse::<Address>().unwrap()
+    );
+    let escrow = HandleEscrow::new(stack.handle_escrow, &provider);
+    let native = escrow.NATIVE().call().await.unwrap();
+    for sender in [first, upgradeable] {
+        assert_eq!(
+            escrow
+                .contribution(referrer, native, sender)
+                .call()
+                .await
+                .unwrap()
+                .amount,
+            share
+        );
+    }
+    // A bind still paying the first splitter lands as before.
+    let late = pay(first, fee)
+        .await
+        .decoded_log::<ReferralSplitter::Referred>()
+        .expect("a Referred log");
+    assert_eq!((late.share, late.outcome), (share, 0));
+    assert_eq!(
+        escrow.escrowed(referrer, native).call().await.unwrap(),
+        share * U256::from(3)
+    );
+
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let again = apply_with(&path, apply::Options::default()).await;
+    assert!(again.deployed.is_empty(), "{:?}", again.deployed);
+    assert!(again.configured.is_empty(), "{:?}", again.configured);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
 }
 
 /// A network gaining the splitter over an identity registry whose
@@ -2697,8 +2920,9 @@ async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind()
     assert!(again.configured.is_empty(), "{:?}", again.configured);
 }
 
-/// A factory deploy that is mined and reverts, here out of gas under an
-/// estimate too low, stops apply with the revert and its transaction.
+/// A factory deploy that is mined and reverts, here the first splitter's
+/// out of gas under an estimate too low, stops apply with the revert and
+/// its transaction.
 #[tokio::test]
 async fn apply_stops_at_a_factory_deploy_that_reverted() {
     let anvil = spawn_anvil();
@@ -2715,7 +2939,14 @@ async fn apply_stops_at_a_factory_deploy_that_reverted() {
 
     let short = SkewedRpc::start(anvil.endpoint_url(), Skew::HalfGasEstimate).await;
     write_network_file(dir.path(), short.endpoint());
-    declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    let first = first_splitter_address();
+    DeclaredSplitter {
+        address: first,
+        treasury: TREASURY,
+        share_bps: 3_000,
+        fee_wei: SPLITTER_FEE_WEI,
+    }
+    .write(&path);
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
@@ -2733,11 +2964,7 @@ async fn apply_stops_at_a_factory_deploy_that_reverted() {
         "got: {err}"
     );
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    assert!(provider
-        .get_code_at(splitter_address())
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(provider.get_code_at(first).await.unwrap().is_empty());
 }
 
 /// Code at a Safe contract's address that is not the release's stops

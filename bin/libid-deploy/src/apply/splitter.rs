@@ -18,12 +18,11 @@ use super::{
     Applier,
     Upgrade,
 };
-use crate::{
-    names,
-    splitter::{
-        Change,
-        FeeCall,
-    },
+use crate::splitter::{
+    Change,
+    Deployment,
+    FeeCall,
+    Version,
 };
 
 impl Applier<'_> {
@@ -58,6 +57,7 @@ impl Applier<'_> {
     /// the escrow it pays through, owned by the identity registry's owner,
     /// and moved onto the declared settings while the deployer owns it. A
     /// splitter another key owns is reported with the calls that key signs.
+    /// Both versions take the same setters.
     pub(crate) async fn referral_splitter(&mut self) -> Result<()> {
         let Some(splitter) = self.cfg.splitter()? else {
             return Ok(());
@@ -69,16 +69,18 @@ impl Applier<'_> {
                 .call()
                 .await
                 .map_err(|e| anyhow!("IdentityRegistry.owner read failed: {e}"))?;
-            let code = splitter.creation_code(&self.artifacts, &stack, owner)?;
-            let deployed = self
-                .factory_deploy_named(names::REFERRAL_SPLITTER, code)
-                .await?;
-            tracing::info!(
-                addr = %deployed,
-                name = names::REFERRAL_SPLITTER,
-                %owner,
-                "ReferralSplitter deployed"
-            );
+            let Version { name, contract, .. } = splitter.version;
+            let deployed = match splitter.deployment(&self.artifacts, &stack, owner)? {
+                Deployment::Direct(code) => self.factory_deploy_named(name, code).await?,
+                Deployment::Proxied {
+                    implementation,
+                    init,
+                } => {
+                    self.deploy_named_proxy_from(name, contract, implementation, init)
+                        .await?
+                }
+            };
+            tracing::info!(addr = %deployed, name, %owner, "{contract} deployed");
             debug_assert_eq!(deployed, splitter.address);
             self.summary
                 .deployed

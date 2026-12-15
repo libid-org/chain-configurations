@@ -67,6 +67,7 @@ use crate::{
     splitter::{
         Settings,
         Splitter,
+        Version,
     },
 };
 
@@ -227,8 +228,8 @@ impl NotaryService {
 }
 
 /// `[referral_splitter]` — the owner settings of the referral splitter.
-/// Its constructor takes them, and apply sends each setter whose value
-/// differs on-chain.
+/// Its deploy sets them, and apply sends each setter whose value differs
+/// on-chain.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferralSplitter {
@@ -237,8 +238,8 @@ pub struct ReferralSplitter {
     pub share_bps: u16,
     /// What a bind through the splitter pays, referral or not, in wei, as a
     /// decimal string. The splitter reverts any other amount, and the site
-    /// reads it from the splitter. Above zero: the registry refuses a zero
-    /// fee, so at zero every bind through the splitter reverts.
+    /// reads it from the splitter. Above the declared version's
+    /// [`Version::fee_floor`].
     pub fee_wei: String,
     /// Where every part of a fee that is not a delivered share goes.
     pub treasury: DeclaredAddress,
@@ -259,12 +260,6 @@ impl ReferralSplitter {
             .trim()
             .parse()
             .map_err(|e| anyhow!("invalid referral_splitter.fee_wei: {e}"))?;
-        if fee.is_zero() {
-            bail!(
-                "referral_splitter.fee_wei is 0, and the registry refuses every bind \
-                 that pays the splitter nothing"
-            );
-        }
         Ok(Settings {
             treasury: self.treasury.required("referral_splitter.treasury")?,
             share_bps: self.share_bps,
@@ -309,8 +304,9 @@ pub struct Contracts {
     /// Telegram.
     #[serde(default)]
     pub telegram_platform_verifier: DeclaredAddress,
-    /// The referral splitter, on a network that has one. It pays through
-    /// `identity_registry` and `handle_escrow` for life.
+    /// The referral splitter, on a network that has one: the upgradeable
+    /// splitter, or the first one where the file still declares it. It pays
+    /// through `identity_registry` and `handle_escrow`.
     #[serde(default)]
     pub referral_splitter: DeclaredAddress,
 }
@@ -335,11 +331,18 @@ impl Contracts {
         })
     }
 
-    /// Every canonical contract the file declares, with its address.
+    /// Every canonical contract the file declares, with its address, named
+    /// by the name that address carries.
     pub fn canonical(&self) -> impl Iterator<Item = (CanonicalContract, Address)> + '_ {
-        names::CANONICAL_CONTRACTS
-            .iter()
-            .filter_map(|&c| Some((c, self.declared(c.key)?.get()?)))
+        names::CANONICAL_CONTRACTS.iter().filter_map(|&c| {
+            let address = self.declared(c.key)?.get()?;
+            let named = self
+                .factory
+                .get()
+                .and_then(|factory| c.declared_at(factory, address))
+                .unwrap_or(c);
+            Some((named, address))
+        })
     }
 
     /// The address declared for a canonical `[contracts]` key.
@@ -622,11 +625,35 @@ impl NetworkConfig {
                      declared: declare the address `plan --print-addresses` names"
             ),
         };
+        let factory = self.contracts.address("factory")?;
+        let version = names::CANONICAL_CONTRACTS
+            .iter()
+            .find(|c| c.key == "referral_splitter")
+            .and_then(|c| c.declared_at(factory, address))
+            .and_then(|c| Version::of(c.name))
+            .ok_or_else(|| {
+                anyhow!(
+                    "contracts.referral_splitter {address:#x} is no referral splitter's \
+                     canonical address"
+                )
+            })?;
         let settings = declared.settings()?;
+        if settings.fee <= version.fee_floor {
+            bail!(
+                "referral_splitter.fee_wei is {} but {} takes only a fee above {}",
+                settings.fee,
+                version.contract,
+                version.fee_floor
+            );
+        }
         if settings.treasury == address {
             bail!("referral_splitter.treasury cannot be the splitter itself");
         }
-        Ok(Some(Splitter { address, settings }))
+        Ok(Some(Splitter {
+            address,
+            version,
+            settings,
+        }))
     }
 
     /// Every declared top-up, on a chain [`FUNDED_CHAINS`] lists, to an
@@ -796,12 +823,16 @@ impl NetworkConfig {
                     c.name
                 )
             })?;
-            if declared != expected {
+            if c.declared_at(factory, declared).is_none() {
+                let names = c
+                    .names()
+                    .map(|name| format!("'{name}' {:#x}", predict_address(factory, name)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 bail!(
                     "{label} declares {declared:#x} but the canonical address of \
-                     CREATE3 '{}' is {expected:#x} — declared canonical addresses \
-                     must equal predict_address(factory, name)",
-                    c.name
+                     CREATE3 {names} — declared canonical addresses must equal \
+                     predict_address(factory, name)"
                 );
             }
         }
@@ -1163,6 +1194,11 @@ telegram_platform_verifier = "{telegram}"
 
     /// Where the test deployer's referral splitter lands.
     fn test_splitter() -> Address {
+        predict_address(test_factory(), names::REFERRAL_SPLITTER_2)
+    }
+
+    /// Where the test deployer's first referral splitter lands.
+    fn first_splitter() -> Address {
         predict_address(test_factory(), names::REFERRAL_SPLITTER)
     }
 
@@ -1187,24 +1223,46 @@ telegram_platform_verifier = "{telegram}"
         ) + table
     }
 
-    /// A declared splitter loads its settings, the fee as decimal wei.
+    /// A declared splitter loads its settings, the fee as decimal wei, and
+    /// is the version its address names.
     #[test]
     fn a_declared_splitter_loads_its_settings() {
-        let text = with_splitter(
-            test_splitter(),
-            &splitter_table("3000", "3700000000000000", ""),
-        );
-        let cfg: NetworkConfig = toml::from_str(&text).unwrap();
-        cfg.validate().expect("the splitter validates");
-        let splitter = cfg.splitter().unwrap().expect("declared");
-        assert_eq!(splitter.address, test_splitter());
-        assert_eq!(
-            splitter.settings,
-            Settings {
-                treasury: SPLITTER_TREASURY.parse().unwrap(),
-                share_bps: 3_000,
-                fee: U256::from(3_700_000_000_000_000u64),
-            }
+        for (address, version) in [
+            (test_splitter(), Version::UPGRADEABLE),
+            (first_splitter(), Version::FIRST),
+        ] {
+            let text =
+                with_splitter(address, &splitter_table("3000", "3700000000000000", ""));
+            let cfg: NetworkConfig = toml::from_str(&text).unwrap();
+            cfg.validate().expect("the splitter validates");
+            let splitter = cfg.splitter().unwrap().expect("declared");
+            assert_eq!(splitter.address, address);
+            assert_eq!(splitter.version, version);
+            assert_eq!(
+                splitter.settings,
+                Settings {
+                    treasury: SPLITTER_TREASURY.parse().unwrap(),
+                    share_bps: 3_000,
+                    fee: U256::from(3_700_000_000_000_000u64),
+                }
+            );
+        }
+    }
+
+    /// A fee of one wei is the first splitter's lowest and below the
+    /// upgradeable one's, where it reads as a waived bind.
+    #[test]
+    fn one_wei_is_a_fee_only_for_the_first_splitter() {
+        let table = splitter_table("3000", "1", "");
+        let first: NetworkConfig =
+            toml::from_str(&with_splitter(first_splitter(), &table)).unwrap();
+        first.validate().expect("the first splitter takes one wei");
+        let upgradeable: NetworkConfig =
+            toml::from_str(&with_splitter(test_splitter(), &table)).unwrap();
+        let err = upgradeable.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("fee_wei is 1 but ReferralSplitterV2 takes only a fee above 1"),
+            "{err}"
         );
     }
 
@@ -1242,7 +1300,7 @@ telegram_platform_verifier = "{telegram}"
                 "invalid referral_splitter.fee_wei",
             ),
             (
-                with_splitter(test_splitter(), &splitter_table("3000", "0", "")),
+                with_splitter(first_splitter(), &splitter_table("3000", "0", "")),
                 "referral_splitter.fee_wei is 0",
             ),
             (
@@ -1254,7 +1312,11 @@ telegram_platform_verifier = "{telegram}"
             ),
             (
                 with_splitter(test_safe("notary_fees"), &table),
-                "libid.ReferralSplitter",
+                &format!(
+                    "CREATE3 'libid.ReferralSplitter.2' {:#x}, 'libid.ReferralSplitter' {:#x}",
+                    test_splitter(),
+                    first_splitter()
+                ),
             ),
         ] {
             let cfg: NetworkConfig = toml::from_str(&text).unwrap();
