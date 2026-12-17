@@ -222,9 +222,15 @@ fn a_payload_that_is_not_one_canonical_tls_notary_proof_is_refused() {
 #[test]
 fn transaction_data_naming_no_single_bind_target_is_refused() {
     let list = |entries: Vec<Operation>| -> Bytes { entries.abi_encode().into() };
-    let cases: [(B256, Bytes); 5] = [
+    let cases: [(B256, Bytes); 6] = [
         (keccak256("libid.other"), PAYER.abi_encode().into()),
         (OPERATIONS_DOMAIN, list(vec![])),
+        (
+            OPERATIONS_DOMAIN,
+            [list(vec![Operation::bind(PAYER)]).as_ref(), &[0]]
+                .concat()
+                .into(),
+        ),
         (
             OPERATIONS_DOMAIN,
             list(vec![Operation::bind(PAYER), Operation::bind(PAYER)]),
