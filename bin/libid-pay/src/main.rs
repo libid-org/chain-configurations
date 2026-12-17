@@ -111,8 +111,8 @@ async fn main() -> Result<()> {
         );
         match plan {
             Plan::Bind { value, gas, need } => println!(
-                "Sends 2 transactions: the bind, {value} wei and {gas} gas, at most \
-                 {need} wei in all; then publish, its gas at up to {} wei per gas.",
+                "Sends 2 transactions: the bind, {value} wei plus {gas} gas, at most \
+                 {need} wei; then publish, its gas at up to {} wei per gas.",
                 cfg.network.max_fee_per_gas
             ),
             Plan::Publish { gas, need } => println!(
