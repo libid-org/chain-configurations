@@ -3292,6 +3292,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e70537346eab1965710050edaebf31cd2f6d6b8b4002eca976ea838d4eed691"
 
 [[package]]
+name = "libid-pay"
+version = "0.1.0"
+dependencies = [
+ "alloy",
+ "anyhow",
+ "clap",
+ "libid-contracts",
+ "libid-deploy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "libid-profiles"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,4 +1,4 @@
 [workspace]
 resolver = "3"
-members = ["bin/libid-deploy"]
+members = ["bin/libid-deploy", "bin/libid-pay"]
 
