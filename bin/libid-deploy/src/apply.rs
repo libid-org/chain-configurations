@@ -58,12 +58,8 @@ use alloy::{
         ext::AnvilApi,
         DynProvider,
         Provider,
-        ProviderBuilder,
     },
-    rpc::{
-        client::ClientBuilder,
-        types::TransactionRequest,
-    },
+    rpc::types::TransactionRequest,
     sol_types::{
         SolCall,
         SolValue,
@@ -99,7 +95,6 @@ use libid_contracts::{
         CREATE2_DEPLOYER,
         CREATE2_DEPLOYER_FUNDING_WEI,
     },
-    landed::Landed,
     send_with_nonce_retry,
     Artifacts,
 };
@@ -116,7 +111,6 @@ use crate::{
         NetworkConfig,
         Stack,
     },
-    fee_cap::FeeCap,
     funding::TopUp,
     names,
     platforms::{
@@ -376,36 +370,7 @@ impl<'a> Applier<'a> {
             max_fee_per_gas = cfg.network.max_fee_per_gas,
             "applying"
         );
-        // No signed send goes out above the network's fee cap, whatever the
-        // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
-        // block, retried while the backend lacks it: a load-balanced endpoint
-        // can answer `latest` from a backend one block behind.
-        let client = rpc.client(
-            ClientBuilder::default()
-                .layer(FeeCap::new(
-                    cfg.network.name.clone(),
-                    cfg.network.max_fee_per_gas,
-                ))
-                .layer(Landed::default())
-                .layer(Landed::retry()),
-        );
-        let provider = ProviderBuilder::new()
-            .wallet(wallet)
-            .connect_client(client)
-            .erased();
-
-        let chain_id = provider.get_chain_id().await.map_err(|e| {
-            anyhow!("failed to read the chain id from {}: {e}", rpc.describe())
-        })?;
-        if chain_id != cfg.network.chain_id {
-            bail!(
-                "chain id mismatch: {} expects {}, {} reports {chain_id} — refusing to \
-                 send anything",
-                cfg.network.name,
-                cfg.network.chain_id,
-                rpc.describe()
-            );
-        }
+        let provider = rpc.signing_provider(cfg, wallet).await?;
 
         let artifacts = Artifacts::embedded();
         let factory = cfg.accounts.factory_genesis()?.address(&artifacts)?;

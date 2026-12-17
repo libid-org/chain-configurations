@@ -21,7 +21,12 @@ use std::{
 };
 
 use alloy::{
-    providers::Provider,
+    network::EthereumWallet,
+    providers::{
+        DynProvider,
+        Provider,
+        ProviderBuilder,
+    },
     rpc::{
         client::{
             ClientBuilder,
@@ -54,6 +59,7 @@ use anyhow::{
     Context,
     Result,
 };
+use libid_contracts::landed::Landed;
 use percent_encoding::percent_decode_str;
 use serde_json::value::RawValue;
 use tower::{
@@ -65,7 +71,10 @@ use url::{
     Url,
 };
 
-use crate::config::NetworkConfig;
+use crate::{
+    config::NetworkConfig,
+    fee_cap::FeeCap,
+};
 
 /// What kind of node answers: a dev chain (anvil or hardhat) takes the
 /// cheat calls apply makes there and nowhere else.
@@ -183,6 +192,46 @@ impl RpcEndpoint {
             },
             is_local,
         )
+    }
+
+    /// A provider that signs with `wallet` and talks to this endpoint
+    /// through the layers every signed send leaves by. No signed send goes
+    /// out above `cfg`'s fee cap, whatever the endpoint quotes. Every state
+    /// read and estimate after a receipt goes to that receipt's block,
+    /// retried while the backend lacks it: a load-balanced endpoint can
+    /// answer `latest` from a backend one block behind. An endpoint that
+    /// reports another chain than `cfg`'s is refused before anything is sent.
+    pub async fn signing_provider(
+        &self,
+        cfg: &NetworkConfig,
+        wallet: EthereumWallet,
+    ) -> Result<DynProvider> {
+        let client = self.client(
+            ClientBuilder::default()
+                .layer(FeeCap::new(
+                    cfg.network.name.clone(),
+                    cfg.network.max_fee_per_gas,
+                ))
+                .layer(Landed::default())
+                .layer(Landed::retry()),
+        );
+        let provider = ProviderBuilder::new()
+            .wallet(wallet)
+            .connect_client(client)
+            .erased();
+        let chain_id = provider.get_chain_id().await.map_err(|e| {
+            anyhow!("failed to read the chain id from {}: {e}", self.describe())
+        })?;
+        if chain_id != cfg.network.chain_id {
+            bail!(
+                "chain id mismatch: {} expects {}, {} reports {chain_id} — refusing to \
+                 send anything",
+                cfg.network.name,
+                cfg.network.chain_id,
+                self.describe()
+            );
+        }
+        Ok(provider)
     }
 
     /// Whether `--rpc-url` named the endpoint.
