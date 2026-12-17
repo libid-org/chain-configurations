@@ -5,18 +5,21 @@
 
 mod support;
 
+/// How long one run of the command may take; a send that waits on a block
+/// that never comes runs past it.
+const DEADLINE: Duration = Duration::from_secs(60);
+
 use std::{
-    io::Write as _,
     path::{
         Path,
         PathBuf,
     },
     process::{
-        Command,
         Output,
         Stdio,
     },
     time::{
+        Duration,
         SystemTime,
         UNIX_EPOCH,
     },
@@ -76,6 +79,11 @@ use support::{
     local_dev,
     local_terms,
     Parts,
+};
+use tokio::{
+    io::AsyncWriteExt as _,
+    process::Command,
+    time::timeout,
 };
 
 /// A handoff as the site serves it: the value a decimal string.
@@ -217,8 +225,9 @@ impl Stack {
     }
 
     /// `libid-pay bind` as `payer` for `handle`, answering the prompt with
-    /// `answer`, or with `--yes` when there is none.
-    fn pay(
+    /// `answer`, or with `--yes` when there is none. A run past [`DEADLINE`]
+    /// is killed and fails the test.
+    async fn pay(
         &self,
         payer: &PrivateKeySigner,
         handoff: &Path,
@@ -237,7 +246,8 @@ impl Stack {
             .args(["--handle", handle])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         if answer.is_none() {
             command.arg("--yes");
         }
@@ -245,9 +255,14 @@ impl Stack {
         let mut stdin = child.stdin.take().expect("stdin");
         stdin
             .write_all(answer.unwrap_or_default().as_bytes())
+            .await
             .expect("the answer writes");
         drop(stdin);
-        Run(child.wait_with_output().expect("libid-pay exits"))
+        let output = timeout(DEADLINE, child.wait_with_output())
+            .await
+            .unwrap_or_else(|_| panic!("libid-pay ran past {DEADLINE:?}"))
+            .expect("libid-pay exits");
+        Run(output)
     }
 }
 
@@ -285,7 +300,10 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
 
     // A verifier quoting other than the file's price.
     let cheap = stack.verify_x_with(U256::from(1)).await;
-    stack.pay(&payer, &handoff, "alice", None).refused(&format!(
+    stack
+        .pay(&payer, &handoff, "alice", None)
+        .await
+        .refused(&format!(
         "the registry quotes 1 wei for the proof; the network file prices it at {} wei",
         stack.terms.proof_fee
     ));
@@ -295,6 +313,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
     // A handle the proof does not prove.
     stack
         .pay(&payer, &handoff, "bob", None)
+        .await
         .refused("\"bob\" is handle node");
 
     // Enough for the value, not for its gas at the cap.
@@ -306,6 +325,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
         .expect("anvil_setBalance");
     stack
         .pay(&payer, &handoff, "alice", None)
+        .await
         .refused(&format!("the payer {} holds {short} wei", payer.address()));
     let funded = U256::from(10u64.pow(19));
     stack
@@ -326,6 +346,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
         .expect("setObservedAt lands");
     stack
         .pay(&payer, &handoff, "alice", None)
+        .await
         .refused("the bind would revert: IdentityRegistry::NoObservationTime()");
     observed
         .setObservedAt(1_770_000_000)
@@ -355,6 +376,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
         .expect("a transfer sends");
     stack
         .pay(&payer, &handoff, "alice", None)
+        .await
         .refused("has 1 transaction(s) pending");
     stack.owner.evm_mine(None).await.expect("evm_mine");
     stack
@@ -368,10 +390,14 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
     let before = stack.nonce(payer.address()).await;
     stack
         .pay(&payer, &handoff, "alice", Some("no\n"))
+        .await
         .refused("aborted — nothing was sent");
     assert_eq!(stack.nonce(payer.address()).await, before);
 
-    let stdout = stack.pay(&payer, &handoff, "alice", Some("yes\n")).passed();
+    let stdout = stack
+        .pay(&payer, &handoff, "alice", Some("yes\n"))
+        .await
+        .passed();
     assert!(stdout.contains("Sends 2 transactions"), "{stdout}");
     assert!(stdout.contains("bind: 0x"), "{stdout}");
     assert!(stdout.contains("publish: 0x"), "{stdout}");
@@ -402,7 +428,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
     );
 
     // A rerun sends nothing.
-    let stdout = stack.pay(&payer, &handoff, "alice", None).passed();
+    let stdout = stack.pay(&payer, &handoff, "alice", None).await.passed();
     assert!(stdout.contains("bind: landed before this run"), "{stdout}");
     assert!(stdout.contains("publish: set before this run"), "{stdout}");
     assert_eq!(stack.nonce(payer.address()).await, before + 2);
@@ -447,6 +473,7 @@ async fn bind_publishes_alone_after_a_bind_that_landed() {
         .expect("anvil_setBalance");
     stack
         .pay(&payer, &path, "alice", None)
+        .await
         .refused(&format!("the payer {} holds 0 wei", payer.address()));
     stack
         .owner
@@ -454,7 +481,10 @@ async fn bind_publishes_alone_after_a_bind_that_landed() {
         .await
         .expect("anvil_setBalance");
 
-    let stdout = stack.pay(&payer, &path, "alice", Some("yes\n")).passed();
+    let stdout = stack
+        .pay(&payer, &path, "alice", Some("yes\n"))
+        .await
+        .passed();
     assert!(stdout.contains("bind: landed before this run"), "{stdout}");
     assert!(stdout.contains("Sends 1 transaction: publish"), "{stdout}");
     assert!(stdout.contains("publish: 0x"), "{stdout}");
