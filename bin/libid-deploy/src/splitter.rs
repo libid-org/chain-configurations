@@ -23,6 +23,7 @@ use alloy::{
 };
 use anyhow::{
     anyhow,
+    bail,
     Result,
 };
 use libid_contracts::{
@@ -205,9 +206,9 @@ impl Splitter {
             share_bps,
             fee,
         } = self.settings;
-        let mut code = artifacts.bytecode(self.version.contract)?.to_vec();
         Ok(match self.version.shape {
             Shape::Constructor => {
+                let mut code = artifacts.bytecode(self.version.contract)?.to_vec();
                 code.extend(
                     ReferralSplitter::constructorCall {
                         registry: stack.identity_registry,
@@ -221,27 +222,41 @@ impl Splitter {
                 );
                 Deployment::Direct(code.into())
             }
-            Shape::Proxy => {
-                code.extend(
-                    ReferralSplitterV2::constructorCall {
-                        registry: stack.identity_registry,
-                        escrow: stack.handle_escrow,
-                    }
-                    .abi_encode(),
-                );
-                Deployment::Proxied {
-                    implementation: code.into(),
-                    init: ReferralSplitterV2::initializeCall {
-                        owner_: owner,
-                        treasury_: treasury,
-                        shareBps_: share_bps,
-                        fee_: fee,
-                    }
-                    .abi_encode()
-                    .into(),
+            Shape::Proxy => Deployment::Proxied {
+                implementation: self.implementation(artifacts, stack)?,
+                init: ReferralSplitterV2::initializeCall {
+                    owner_: owner,
+                    treasury_: treasury,
+                    shareBps_: share_bps,
+                    fee_: fee,
                 }
-            }
+                .abi_encode()
+                .into(),
+            },
         })
+    }
+
+    /// The creation code and constructor arguments of the implementation
+    /// behind the proxy, taking fees from `stack`'s identity registry and
+    /// paying through its escrow. Refused for a splitter that is no proxy.
+    pub fn implementation(&self, artifacts: &Artifacts, stack: &Stack) -> Result<Bytes> {
+        if self.version.shape != Shape::Proxy {
+            bail!(
+                "contracts.referral_splitter {:#x} is {}, which is no proxy: it has no \
+                 implementation to replace",
+                self.address,
+                self.version.contract
+            );
+        }
+        let mut code = artifacts.bytecode(self.version.contract)?.to_vec();
+        code.extend(
+            ReferralSplitterV2::constructorCall {
+                registry: stack.identity_registry,
+                escrow: stack.handle_escrow,
+            }
+            .abi_encode(),
+        );
+        Ok(code.into())
     }
 
     /// What the chain holds at its address, at `block`. Both versions answer

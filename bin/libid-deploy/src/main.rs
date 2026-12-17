@@ -94,7 +94,7 @@ enum Command {
         /// notary-service, proof-verifier, identity-registry, handle-escrow,
         /// google-jwt-roots, telegram-jwt-roots, x-platform-verifier,
         /// github-platform-verifier, google-platform-verifier,
-        /// telegram-platform-verifier. Each is a
+        /// telegram-platform-verifier, referral-splitter. Each is a
         /// UUPS proxy; the entry address, its storage and its owner all
         /// survive.
         #[arg(long, value_delimiter = ',')]

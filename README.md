@@ -105,6 +105,12 @@ A network moves to the upgradeable splitter by declaring its address:
 apply deploys it beside the first one, which keeps its settings and the
 shares it delivered and still takes the fee of a bind that pays it.
 
+`apply --upgrade referral-splitter` replaces the implementation behind
+`libid.ReferralSplitter.2` with one built on the declared registry and
+escrow; its owner and settings survive. It is refused on a network that
+declares the first splitter. The discounts its owner allows are not in
+the network file: apply neither reads nor sets them.
+
 ## The ceremony contracts
 
 ### Where the bytecode comes from
@@ -544,7 +550,7 @@ origin alone, scheme, host and port, so the key reaches no step summary.
 Upgrade components: `notary-service`, `proof-verifier`, `identity-registry`,
 `handle-escrow`, `google-jwt-roots`, `telegram-jwt-roots`,
 `x-platform-verifier`, `github-platform-verifier`, `google-platform-verifier`,
-`telegram-platform-verifier`; an upgrade of a contract the network does
+`telegram-platform-verifier`, `referral-splitter`; an upgrade of a contract the network does
 not declare is refused before anything is sent. Each is a UUPS
 `upgradeToAndCall`: the entry address, its storage and its owner all
 survive, so an upgrade never moves a canonical address and never disturbs
@@ -689,8 +695,9 @@ release` runs the Linux x86_64 asset of the tag its `release` input names.
   the referral splitter — its deploy, `initialize` refused on its proxy and
   implementation, a referred and a waived fee reconciled between the
   treasury Safe and the escrow, its settings following the file, a network
-  moving from the first splitter to the upgradeable one, and its landing
-  with the registry upgrade that pays it — the Safes on Safe
+  moving from the first splitter to the upgradeable one, its landing
+  with the registry upgrade that pays it, and its upgrade with its
+  settings kept, refused on the first splitter — the Safes on Safe
   contracts apply installs, the top-ups — to the target exactly,
   once, only under `--fund`, and after every other step —
   the Platform Verifier deploy/register/rotate path, the network-invariance

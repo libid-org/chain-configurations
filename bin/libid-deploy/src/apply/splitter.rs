@@ -87,6 +87,9 @@ impl Applier<'_> {
                 .push(("contracts.referral_splitter".into(), deployed));
         }
 
+        self.upgrade_if_requested("referral_splitter", splitter.address)
+            .await?;
+
         let on_chain = splitter.on_chain(&self.provider, BlockId::latest()).await?;
         if !on_chain.wired_to(&stack) {
             bail!(
