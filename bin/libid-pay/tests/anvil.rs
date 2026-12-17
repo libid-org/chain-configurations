@@ -108,8 +108,7 @@ impl Served {
     }
 }
 
-/// The local-dev stack, applied to a fresh anvil by its own deployer, with a
-/// stub X verifier at the file's proof price.
+/// The local-dev stack, applied to a fresh anvil by its own deployer.
 struct Stack {
     anvil: AnvilInstance,
     cfg: NetworkConfig,
@@ -149,15 +148,13 @@ impl Stack {
             .connect_http(anvil.endpoint_url())
             .erased();
         let terms = local_terms();
-        let stack = Self {
+        Self {
             anvil,
             cfg,
             terms,
             owner,
             dir: tempfile::tempdir().expect("tempdir"),
-        };
-        stack.verify_x_with(stack.terms.proof_fee).await;
-        stack
+        }
     }
 
     /// Registers a new stub X verifier quoting `fee` and returns it.
@@ -275,6 +272,14 @@ impl Run {
 #[tokio::test]
 async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_once() {
     let stack = Stack::deployed().await;
+    // The launch X verifier prices a proof as the file does.
+    let launch = stack
+        .registry()
+        .quoteBind(platforms::X.id(), LAUNCH_VERIFIER_VERSION)
+        .call()
+        .await
+        .expect("quoteBind");
+    assert_eq!(launch, stack.terms.proof_fee);
     let payer = PrivateKeySigner::random();
     let handoff = stack.handoff(payer.address(), "alice").await;
 
@@ -408,6 +413,7 @@ async fn bind_refuses_what_the_chain_would_not_take_then_binds_and_publishes_onc
 #[tokio::test]
 async fn bind_publishes_alone_after_a_bind_that_landed() {
     let stack = Stack::deployed().await;
+    stack.verify_x_with(stack.terms.proof_fee).await;
     let payer = PrivateKeySigner::random();
     stack
         .owner
@@ -432,6 +438,21 @@ async fn bind_publishes_alone_after_a_bind_that_landed() {
         .expect("the bind lands");
     assert!(receipt.status(), "{receipt:?}");
     let before = stack.nonce(payer.address()).await;
+
+    // Nothing left for the publish's gas.
+    stack
+        .owner
+        .anvil_set_balance(payer.address(), U256::ZERO)
+        .await
+        .expect("anvil_setBalance");
+    stack
+        .pay(&payer, &path, "alice", None)
+        .refused(&format!("the payer {} holds 0 wei", payer.address()));
+    stack
+        .owner
+        .anvil_set_balance(payer.address(), U256::from(10u64.pow(19)))
+        .await
+        .expect("anvil_setBalance");
 
     let stdout = stack.pay(&payer, &path, "alice", Some("yes\n")).passed();
     assert!(stdout.contains("bind: landed before this run"), "{stdout}");
