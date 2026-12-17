@@ -294,7 +294,7 @@ Each network's cap except ethereum's is at least twice that fill's peak over
 30 days of blocks, read with `eth_feeHistory` or, where an endpoint serves no old history, with
 hourly block headers plus the latest 1024 blocks' rewards. A run's gas fees
 are at most its gas × the cap; a fresh apply of the whole stack uses about
-42.6M gas on anvil. On OP Stack chains (base, optimism) each transaction also
+43.0M gas. On OP Stack chains (base, optimism) each transaction also
 pays an L1 data fee, set by the node from L1 and not bounded by the cap.
 
 Ethereum's cap, 200 gwei, is below its 30-day peak fill of 212.57 gwei. So
@@ -384,9 +384,9 @@ MAX >= referral_splitter.fee_wei + 2 * notary_service.fee_wei
 The skill rounds that sum up to two significant digits, so the room left
 for a raise can be under one percent. Past `MAX`, every X and GitHub agent
 link on the chain stops at its human, so the handles.link release that
-raises `MAX` goes live before the apply that raises the fee. A Google
-binding carries no attestation and stays within the bound. The bound is
-checked by hand against the live skill before a raise.
+raises `MAX` goes live before the apply that raises the fee. A Google or
+Telegram binding carries no attestation and stays within the bound. The
+bound is checked by hand against the live skill before a raise.
 
 ## Safe multisigs
 

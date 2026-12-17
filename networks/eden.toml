@@ -40,7 +40,7 @@ region = "eu-central-1"
 # factory's genesis admin: this alias derives to accounts.deployer below, the
 # address baked into the factory's init code, and `factory.deploy` is
 # owner-gated, so no other key can perform this apply. It pays TIA for gas: a
-# fresh deploy of the whole stack is about 28 transactions and 32M gas, the
+# fresh deploy of the whole stack is 33 transactions and about 43.0M gas, the
 # keyless CREATE2 deployer and the Safe v1.4.1 contracts being already here.
 kms_deployer = "alias/libid-mainnet-deployer"
 

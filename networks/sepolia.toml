@@ -40,8 +40,8 @@ region = "eu-central-1"
 # on both networks. It is the factory's genesis admin: this alias derives to
 # accounts.deployer below, the address baked into the factory's init code, and
 # `factory.deploy` is owner-gated, so no other key can perform this apply. It
-# pays Sepolia ETH for gas: a fresh deploy of the whole stack is 29 transactions
-# and about 31.4M gas.
+# pays Sepolia ETH for gas: a fresh deploy of the whole stack is 33 transactions
+# and about 43.0M gas.
 kms_deployer = "alias/libid-testnet-deployer"
 
 # The ADDRESSES OF KEYS, not contracts.
