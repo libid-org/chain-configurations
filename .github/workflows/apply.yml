@@ -363,11 +363,34 @@ jobs:
           ./libid-deploy --version
           echo "- libid-deploy built from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
+      # A public endpoint can answer HTTP 429 to a runner's address for minutes
+      # while it serves others. Validate and plan only read the chain, so each
+      # runs up to five times, the pause doubling from 30 s, while its failure
+      # names HTTP 429; any other failure ends the step at once.
       - name: Plan
         run: |
           set -euo pipefail
-          ./libid-deploy validate --network "$NETWORK_FILE" --check-rpc
-          ./libid-deploy plan --network "$NETWORK_FILE" | tee /tmp/plan.txt
+          retry_429() {
+            local pause=30 try status
+            for try in 1 2 3 4 5; do
+              status=0
+              "$@" > /tmp/out.txt 2> /tmp/err.txt || status=$?
+              cat /tmp/out.txt
+              cat /tmp/err.txt >&2
+              [ "$status" -ne 0 ] || return 0
+              grep -q 'HTTP error 429' /tmp/out.txt /tmp/err.txt || return "$status"
+              if [ "$try" -lt 5 ]; then
+                echo "::warning::$2 got HTTP 429 from the endpoint on attempt $try of 5; again in ${pause}s"
+                sleep "$pause"
+                pause=$((pause * 2))
+              fi
+            done
+            echo "::error::$2 got HTTP 429 from the endpoint on all 5 attempts"
+            return "$status"
+          }
+          retry_429 ./libid-deploy validate --network "$NETWORK_FILE" --check-rpc
+          retry_429 ./libid-deploy plan --network "$NETWORK_FILE"
+          cp /tmp/out.txt /tmp/plan.txt
           {
             echo "### Plan — ${{ inputs.network }}"
             echo '```'
