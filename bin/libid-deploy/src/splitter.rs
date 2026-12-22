@@ -104,6 +104,19 @@ impl Shape {
             Self::Proxy => "initialize",
         }
     }
+
+    /// What moves a deployed splitter to the declared registry and escrow.
+    pub fn rewiring(self) -> &'static str {
+        match self {
+            Self::Constructor => {
+                "neither moves: a new canonical splitter name deploys another"
+            }
+            Self::Proxy => {
+                "`--upgrade referral-splitter` builds its implementation on the \
+                 declared pair"
+            }
+        }
+    }
 }
 
 /// The transactions that deploy a splitter under its name.

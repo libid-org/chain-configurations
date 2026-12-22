@@ -56,13 +56,14 @@ impl From<RegistryFeeCall> for Item {
 }
 
 /// Whether a deployed splitter takes fees from the declared identity
-/// registry and pays through the declared escrow. Both are fixed at
-/// deploy.
+/// registry and pays through the declared escrow.
 pub(crate) struct SplitterWiring {
     /// The declared stack.
     pub(crate) stack: Stack,
     /// What the splitter holds.
     pub(crate) on_chain: OnChain,
+    /// The declared splitter contract.
+    pub(crate) version: Version,
 }
 
 impl From<SplitterWiring> for Item {
@@ -83,9 +84,10 @@ impl From<SplitterWiring> for Item {
                 Status::Warn,
                 format!(
                     "paid by {registry:#x}, pays through {escrow:#x}; the file declares \
-                     {:#x} and {:#x} — apply stops here: neither moves, a new canonical \
-                     splitter name deploys another",
-                    check.stack.identity_registry, check.stack.handle_escrow
+                     {:#x} and {:#x} — apply stops here: {}",
+                    check.stack.identity_registry,
+                    check.stack.handle_escrow,
+                    check.version.shape.rewiring()
                 ),
             )
         }
@@ -175,7 +177,11 @@ impl Planner<'_> {
         let held = if present {
             match splitter.on_chain(&self.provider, BlockId::latest()).await {
                 Ok(on_chain) => {
-                    self.push(SplitterWiring { stack, on_chain });
+                    self.push(SplitterWiring {
+                        stack,
+                        on_chain,
+                        version: splitter.version,
+                    });
                     Ok((on_chain.owner, on_chain.settings))
                 }
                 Err(e) => Err(e),
