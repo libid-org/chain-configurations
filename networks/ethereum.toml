@@ -55,8 +55,8 @@ deployer = "0x7e00d33b5c571ca2b2879309c4846ddd80f4128e"
 # The notary SIGNER — the identity whose attestations the whole stack accepts:
 # alias/libid-mainnet-notary, the key of the mainnet notary. `apply`
 # initializes the Notary Service with this key and adds it to the trusted set
-# when it is missing. Dropping an outgoing key is a separate governance call:
-# the service holds a SET so a rotation can overlap.
+# when it is missing.
+# Each key in `retired_notaries` is taken out of the set and never added.
 notary = "0xcb5bf326745666041f57af74c27a43da822081c1"
 
 # The operational owner the factory ends up with. Empty = the deployer, which
