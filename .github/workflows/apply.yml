@@ -1,4 +1,15 @@
 name: Apply
+# GitHub shows a run's title and not its inputs, so the title names them. `release`, `upgrade` and `contracts_ref` are
+# free text, which the guard job checks only once the run has its title, so they are not quoted in it.
+run-name: >-
+  ${{ format('{0}: {1}{2}{3}{4}{5} at {6}',
+  inputs.network,
+  inputs.mode,
+  inputs.source == 'branch' && ', built from the branch' || '',
+  inputs.upgrade != '' && ', upgrade' || '',
+  inputs.confirm_fresh_deploy && ', fresh deploy' || '',
+  inputs.fund && ', fund' || '',
+  github.sha) }}
 
 # Apply a network's desired-state file to its chain, signing with an AWS KMS
 # key.
