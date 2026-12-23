@@ -167,6 +167,11 @@ pub struct Accounts {
     /// initializes it with this key and adds it when it is missing.
     /// Distinct on purpose: this is a key, not a contract.
     pub notary: DeclaredAddress,
+    /// Notary signers this network no longer trusts: apply takes each one
+    /// the NotaryService still trusts out of its set, and adds none of them,
+    /// `notary` included.
+    #[serde(default)]
+    pub retired_notaries: Vec<Address>,
     /// The OPERATIONAL OWNER the factory should end up with. Empty =
     /// the deployer, which owns it from genesis, so the default is exact. A
     /// different key makes apply start the Ownable2Step handover; on a dev
@@ -184,6 +189,29 @@ impl Accounts {
     /// The notary signer's address.
     pub fn notary_address(&self) -> Result<Address> {
         self.notary.required("accounts.notary")
+    }
+
+    /// The notary signer the NotaryService is to trust: the declared one, or
+    /// none when it is retired.
+    pub fn trusted_notary(&self) -> Result<Option<Address>> {
+        let notary = self.notary_address()?;
+        Ok((!self.retired_notaries.contains(&notary)).then_some(notary))
+    }
+
+    /// The notary signer is declared, and each retired one is a key named
+    /// once.
+    fn validate_notaries(&self) -> Result<()> {
+        self.notary_address()?;
+        let retired = &self.retired_notaries;
+        for (i, key) in retired.iter().enumerate() {
+            if *key == Address::ZERO {
+                bail!("accounts.retired_notaries: the zero address is no key");
+            }
+            if retired[..i].contains(key) {
+                bail!("accounts.retired_notaries lists {key:#x} twice");
+            }
+        }
+        Ok(())
     }
 
     /// The factory this network's deployer owns from genesis: what every
@@ -588,7 +616,7 @@ impl NetworkConfig {
         if self.network.max_fee_per_gas == 0 {
             bail!("network.max_fee_per_gas is 0, and apply would refuse every send");
         }
-        self.accounts.notary_address()?;
+        self.accounts.validate_notaries()?;
         self.notary_service.fee()?;
         if self.aws.region.trim().is_empty() {
             bail!("aws.region must not be empty");
@@ -999,6 +1027,57 @@ telegram_platform_verifier = "{telegram}"
             )
         );
         assert_eq!(cfg.notary_service.fee().unwrap(), U256::from(1000));
+    }
+
+    /// The accounts of the canonical file with `retired` as its
+    /// `retired_notaries`.
+    fn retiring(retired: &[Address]) -> NetworkConfig {
+        let mut cfg: NetworkConfig = toml::from_str(&canonical_toml()).unwrap();
+        cfg.accounts.retired_notaries = retired.to_vec();
+        cfg
+    }
+
+    /// A file may name any number of retired notary signers, and names none
+    /// by default.
+    #[test]
+    fn retired_notaries_are_optional_keys() {
+        assert!(retiring(&[]).accounts.retired_notaries.is_empty());
+        let text = canonical_toml().replace(
+            "[notary_service]",
+            "retired_notaries = [\"0x2222222222222222222222222222222222222222\"]\n\n\
+             [notary_service]",
+        );
+        let cfg: NetworkConfig = toml::from_str(&text).unwrap();
+        cfg.validate().expect("a retired key validates");
+        assert_eq!(cfg.accounts.retired_notaries, [Address::repeat_byte(0x22)]);
+    }
+
+    /// Retiring the declared signer leaves the service no signer to trust;
+    /// retiring another leaves the declared one.
+    #[test]
+    fn a_retired_notary_is_not_trusted_though_declared() {
+        let declared = Address::repeat_byte(0x11);
+        let cfg = retiring(&[Address::repeat_byte(0x22)]);
+        assert_eq!(cfg.accounts.trusted_notary().unwrap(), Some(declared));
+        let cfg = retiring(&[declared]);
+        cfg.validate().expect("the declared signer may be retired");
+        assert_eq!(cfg.accounts.trusted_notary().unwrap(), None);
+    }
+
+    #[test]
+    fn the_zero_address_is_no_retired_notary() {
+        let err = retiring(&[Address::ZERO])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("the zero address is no key"), "{err}");
+    }
+
+    #[test]
+    fn a_retired_notary_is_listed_once() {
+        let key = Address::repeat_byte(0x22);
+        let err = retiring(&[key, key]).validate().unwrap_err().to_string();
+        assert!(err.contains("twice"), "{err}");
     }
 
     /// `text` without the `[contracts]` lines of `keys`.

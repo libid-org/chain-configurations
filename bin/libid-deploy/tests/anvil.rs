@@ -686,6 +686,215 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     );
 }
 
+/// Rewrite the file at `path` to trust `notary` and to retire `retired`.
+fn rotate_notary(path: &Path, notary: Address, retired: Address) {
+    let text = std::fs::read_to_string(path).expect("read the network file");
+    let rotated = text.replace(
+        &format!("notary = \"{ANVIL_NOTARY}\""),
+        &format!("notary = \"{notary:#x}\"\nretired_notaries = [\"{retired:#x}\"]"),
+    );
+    assert_ne!(rotated, text, "the file declares the notary");
+    std::fs::write(path, rotated).expect("write the network file");
+}
+
+/// A key the file retires leaves the Notary Service's trusted set in the run
+/// that adds its successor, which the plan shows before and after; the next
+/// run has nothing to set.
+#[tokio::test]
+async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let old: Address = ANVIL_NOTARY.parse().unwrap();
+    let new = Address::repeat_byte(0x42);
+    rotate_notary(&path, new, old);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let planned = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    for component in ["notary_service.signer", "notary_service.retired_notary"] {
+        assert_eq!(planned.status_of(component), Some(Status::Configure));
+    }
+
+    let rotated = apply_with(&path, apply::Options::default()).await;
+    assert_eq!(
+        rotated.configured,
+        [
+            format!("notary key {old:#x} no longer trusted"),
+            format!("notary key {new:#x} trusted"),
+        ]
+    );
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let service =
+        NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
+    assert!(service.isTrustedNotary(new).call().await.unwrap());
+    assert!(!service.isTrustedNotary(old).call().await.unwrap());
+
+    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    for component in ["notary_service.signer", "notary_service.retired_notary"] {
+        assert_eq!(settled.status_of(component), Some(Status::Ok));
+    }
+    let again = apply_with(&path, apply::Options::default()).await;
+    assert!(again.configured.is_empty(), "{:?}", again.configured);
+}
+
+/// Retiring the declared signer leaves the service without a trusted key,
+/// which the plan warns of and a second run leaves so; the signer the file
+/// names next is trusted.
+#[tokio::test]
+async fn apply_retires_the_declared_notary_until_the_file_names_another() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let old: Address = ANVIL_NOTARY.parse().unwrap();
+    rotate_notary(&path, old, old);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let retired = apply_with(&path, apply::Options::default()).await;
+    assert_eq!(
+        retired.configured,
+        [format!("notary key {old:#x} no longer trusted")]
+    );
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let service =
+        NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
+    assert!(!service.isTrustedNotary(old).call().await.unwrap());
+
+    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    assert_eq!(
+        settled.status_of("notary_service.signer"),
+        Some(Status::Warn)
+    );
+    assert_eq!(
+        settled.status_of("notary_service.retired_notary"),
+        Some(Status::Ok)
+    );
+    assert!(settled
+        .render()
+        .contains("NO DECLARED NOTARY KEY IS TRUSTED"));
+    let again = apply_with(&path, apply::Options::default()).await;
+    assert!(again.configured.is_empty(), "{:?}", again.configured);
+
+    let new = Address::repeat_byte(0x42);
+    write_network_file(dir.path(), &anvil.endpoint());
+    rotate_notary(&path, new, old);
+    let named = apply_with(&path, apply::Options::default()).await;
+    assert_eq!(named.configured, [format!("notary key {new:#x} trusted")]);
+    assert!(service.isTrustedNotary(new).call().await.unwrap());
+    assert!(!service.isTrustedNotary(old).call().await.unwrap());
+}
+
+/// The notary keys of a deployed service change before every other step: a
+/// run that stops at the missing CREATE2 deployer has already set them.
+#[tokio::test]
+async fn apply_sets_the_notary_keys_before_a_step_that_fails() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    provider
+        .anvil_set_code(CREATE2_DEPLOYER, Bytes::new())
+        .await
+        .expect("anvil_setCode");
+
+    let old: Address = ANVIL_NOTARY.parse().unwrap();
+    rotate_notary(&path, Address::repeat_byte(0x42), old);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+        .await
+        .expect("apply connects")
+        .run(&path)
+        .await
+        .expect_err("apply stops without the CREATE2 deployer")
+        .to_string();
+    assert!(err.contains("CREATE2 deployer"), "got: {err}");
+    let service =
+        NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
+    assert!(!service.isTrustedNotary(old).call().await.unwrap());
+}
+
+/// A Notary Service whose running implementation answers no trust read is
+/// upgraded first, and the same run then sets its keys.
+#[tokio::test]
+async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let old: Address = ANVIL_NOTARY.parse().unwrap();
+    rotate_notary(&path, Address::repeat_byte(0x42), old);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
+    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
+    let owned = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(key))
+        .connect_http(anvil.endpoint_url());
+    let stale_impl = deploy_contract_from(
+        &owned,
+        Artifacts::embedded().bytecode("IdentityRegistry").unwrap(),
+        "an implementation without isTrustedNotary()",
+        None,
+    )
+    .await
+    .expect("stand-in implementation deploys");
+    IUUPSUpgradeable::new(notary_service, &owned)
+        .upgradeToAndCall(stale_impl, Bytes::new())
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
+        .await
+        .unwrap();
+    let service = NotaryService::new(notary_service, &owned);
+    assert!(
+        service.isTrustedNotary(old).call().await.is_err(),
+        "the stand-in must not answer isTrustedNotary()"
+    );
+
+    let upgraded = apply_with(
+        &path,
+        apply::Options {
+            upgrades: vec![apply::Upgrade::NotaryService],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(upgraded.upgraded.len(), 1);
+    assert!(!service.isTrustedNotary(old).call().await.unwrap());
+}
+
 /// A proxy whose running implementation predates a getter the wiring reads
 /// — eden's IdentityNames, deployed before `proofVerifier()` existed — is
 /// converged by the SAME run that upgrades it: the upgrade lands inside the

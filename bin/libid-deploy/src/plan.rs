@@ -45,6 +45,7 @@ use checks::{
     NotarySigner,
     Registration,
     RegistryProofVerifier,
+    RetiredNotary,
     RootsNotaryService,
     RootsRotation,
     TrustRoots,
@@ -360,13 +361,26 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// The declared notary signer must be trusted, the declared fee must be
-    /// the one the service charges, and a declared fee recipient the one it
-    /// sweeps to.
+    /// The declared notary signer must be trusted and no retired one may be,
+    /// the declared fee must be the one the service charges, and a declared
+    /// fee recipient the one it sweeps to.
     async fn notary_service(&mut self, address: Address) {
         let service = NotaryService::new(address, &self.provider);
-        let signer = match self.cfg.accounts.notary_address() {
-            Ok(addr) => addr,
+        match self.cfg.accounts.trusted_notary() {
+            Ok(Some(signer)) => {
+                let trusted = service
+                    .isTrustedNotary(signer)
+                    .call()
+                    .await
+                    .map_err(|e| e.to_string());
+                self.items.push(NotarySigner { signer, trusted }.into());
+            }
+            Ok(None) => self.items.push(Item::new(
+                "notary_service.signer",
+                Status::Warn,
+                "NO DECLARED NOTARY KEY IS TRUSTED, AND SIGN-INS WITH X AND GITHUB STOP: \
+                 accounts.retired_notaries lists accounts.notary",
+            )),
             Err(e) => {
                 self.items.push(Item::new(
                     "notary_service.signer",
@@ -375,13 +389,15 @@ impl Planner<'_> {
                 ));
                 return;
             }
-        };
-        let trusted = service
-            .isTrustedNotary(signer)
-            .call()
-            .await
-            .map_err(|e| e.to_string());
-        self.items.push(NotarySigner { signer, trusted }.into());
+        }
+        for key in &self.cfg.accounts.retired_notaries {
+            let trusted = service
+                .isTrustedNotary(*key)
+                .call()
+                .await
+                .map_err(|e| e.to_string());
+            self.items.push(RetiredNotary { key: *key, trusted }.into());
+        }
 
         let declared = match self.cfg.notary_service.fee() {
             Ok(fee) => fee,

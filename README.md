@@ -283,7 +283,7 @@ KMS key, which never leaves AWS.
 |---|---|---|
 | `[network]` | input | `name`, `chain_id` (apply refuses a mismatch, whichever endpoint answers); `rpc_url`, the endpoint read when no `--rpc-url` is given: a real network's file names a public one with no key, which a plan reads through, and the apply job overrides it with its environment's `RPC_URL` secret; `local-dev` names its compose service; `max_fee_per_gas`, a wei string: apply refuses to send a signed transaction whose `maxFeePerGas`, or legacy `gasPrice`, is above it, whatever the endpoint quotes, so no send pays more per gas than the cap (the CREATE2 deployer's presigned install keeps its fixed 100 gwei, paid from the fixed transfer to its keyless signer), and on OP Stack chains (base, optimism) each transaction's L1 data fee comes on top, unbounded by it ([Fee cap](#fee-cap)) |
 | `[aws]` | input | `region`, `kms_deployer` (key id / `alias/...` / ARN; the default signer) |
-| `[accounts]` | input | `notary` (the notary **signer** — see below), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
+| `[accounts]` | input | `notary` (the notary **signer** — see below), `retired_notaries` (notary signers no longer trusted; optional), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
 | `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `telegram_jwt_roots` and `telegram_platform_verifier` — both or neither, on a network that launches Telegram, validated the same way; `referral_splitter` — on a network that has one, validated the same way |
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero, and above one for `libid.ReferralSplitter.2`, where one wei is the waived fee: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The deploy sets all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
@@ -352,11 +352,23 @@ The notary split:
 - On a fresh deploy the Notary Service deploys **first**
   (`initialize(owner = deployer, notary = accounts.notary, fee =
   notary_service.fee_wei)`) and its proxy is wired into everything else.
-- Rotation is half declarative: `plan` shows whether the declared signer is
-  trusted, `apply` sends the one `setNotary` that adds it. Dropping the
-  outgoing key is a separate governance call on purpose — the service holds
-  a SET so a rotation can overlap, and which key to stop trusting is not
-  something the file can say.
+- `apply` takes each key of `accounts.retired_notaries` that is still trusted
+  out of the set, then adds `accounts.notary` when it is missing, and reads
+  each change back. On a deployed service this comes before every other
+  step, except that an `--upgrade notary-service` runs first. A second run
+  sends nothing.
+- The retired list wins: a key in it is never added, also when it still
+  stands in `accounts.notary`. The service then trusts no declared key, and
+  sign-ins with X and GitHub stop until the file names a new one. A key
+  listed twice and the zero address are refused before anything is sent.
+- A planned change has two steps, because statements the old key signed stay
+  valid for an hour and fail once their key is out: put the new key in
+  `accounts.notary` and apply; an hour after the new key took over, list the
+  old one in `accounts.retired_notaries` and apply again. A key that must go
+  is retired at once, with or without a new one.
+- `plan` shows whether the declared signer is trusted and whether each
+  retired one still is. The service lists no keys, so a trusted key the file
+  does not name is not seen.
 
 Declared-address semantics:
 

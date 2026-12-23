@@ -491,6 +491,15 @@ impl<'a> Applier<'a> {
         // to the deployer.
         let operational_owner = self.cfg.accounts.owner_address().unwrap_or(self.sender);
 
+        // The keys of a service that is there change before any other send.
+        // One this run upgrades first may not answer yet: its keys follow the
+        // upgrade.
+        if !self.opts.upgrades.contains(&Upgrade::NotaryService)
+            && self.code_present(self.stack.notary_service).await?
+        {
+            self.notary_keys().await?;
+        }
+
         self.install_factory(genesis, path).await?;
 
         // ── Presence: what does the CHAIN have, of what the file declares? ─
@@ -605,7 +614,7 @@ impl<'a> Applier<'a> {
                 "the canonical CREATE2 deployer {CREATE2_DEPLOYER:#x} has no code on \
                  '{}' — installing it sends its keyless signer up to \
                  {CREATE2_DEPLOYER_FUNDING_WEI} wei from the deployer. Re-run with \
-                 --fund to pay it; nothing was sent.",
+                 --fund to pay it; it was not installed.",
                 self.cfg.network.name
             );
         }
@@ -675,29 +684,9 @@ impl<'a> Applier<'a> {
         self.upgrade_if_requested("notary_service", notary_service)
             .await?;
 
-        // Declarative key trust: the file says which signer the stack
-        // accepts. Only the ADDITION is inferable — the service holds a SET
-        // so a rotation can overlap, and which outgoing key to stop trusting
-        // is a decision the file does not carry.
-        let service = NotaryService::new(notary_service, &self.provider);
-        let trusted = service
-            .isTrustedNotary(notary_signer)
-            .call()
-            .await
-            .map_err(|e| anyhow!("NotaryService.isTrustedNotary read failed: {e}"))?;
-        if !trusted {
-            send_with_nonce_retry!(
-                service.setNotary(notary_signer, true),
-                "NotaryService.setNotary",
-                &self.provider,
-                self.sender
-            )?;
-            tracing::info!(%notary_signer, "notary key trusted");
-            self.summary
-                .configured
-                .push(format!("notary key {notary_signer:#x} trusted"));
-        }
+        self.notary_keys().await?;
 
+        let service = NotaryService::new(notary_service, &self.provider);
         let on_chain_fee = service
             .fee()
             .call()
@@ -738,6 +727,61 @@ impl<'a> Applier<'a> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// The Notary Service trusts none of the retired signers, and the declared
+    /// one unless it is retired. The retired ones go first, so a run that
+    /// stops later has taken them out.
+    async fn notary_keys(&mut self) -> Result<()> {
+        let cfg = self.cfg;
+        for retired in &cfg.accounts.retired_notaries {
+            self.set_notary(*retired, false).await?;
+        }
+        if let Some(signer) = cfg.accounts.trusted_notary()? {
+            self.set_notary(signer, true).await?;
+        }
+        Ok(())
+    }
+
+    /// Send `setNotary` for `key` unless the service's trust in it already is
+    /// `trusted`, and check at the receipt's block that it took.
+    async fn set_notary(&mut self, key: Address, trusted: bool) -> Result<()> {
+        let service = NotaryService::new(self.stack.notary_service, &self.provider);
+        let on_chain = service
+            .isTrustedNotary(key)
+            .call()
+            .await
+            .map_err(|e| anyhow!("NotaryService.isTrustedNotary read failed: {e}"))?;
+        if on_chain == trusted {
+            return Ok(());
+        }
+        let receipt = send_with_nonce_retry!(
+            service.setNotary(key, trusted),
+            "NotaryService.setNotary",
+            &self.provider,
+            self.sender
+        )?;
+        let on_chain = service
+            .isTrustedNotary(key)
+            .block(receipt.block())
+            .call()
+            .await
+            .map_err(|e| anyhow!("NotaryService.isTrustedNotary read failed: {e}"))?;
+        let word = if trusted {
+            "trusted"
+        } else {
+            "no longer trusted"
+        };
+        if on_chain != trusted {
+            bail!(
+                "NotaryService.setNotary landed, but notary key {key:#x} is not {word}"
+            );
+        }
+        tracing::info!(%key, trusted, "notary key set");
+        self.summary
+            .configured
+            .push(format!("notary key {key:#x} {word}"));
         Ok(())
     }
 
