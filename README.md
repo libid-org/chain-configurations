@@ -360,14 +360,15 @@ The notary split:
 - The retired list wins: a key in it is never added, also when it still
   stands in `accounts.notary`. The service then trusts no declared key, and
   sign-ins with X and GitHub stop until the file names a new one. Those with
-  Google and Telegram run on until their root lists are due for new keys,
-  30 days at most. A key listed twice and the zero address are refused
-  before anything is sent.
+  Google and Telegram stop later: when their key lists run out, within 30
+  days, or when the issuer changes its keys. A key listed twice and the zero
+  address are refused before anything is sent.
 - A planned change has two steps, because statements the old key signed stay
   valid for an hour and fail once their key is out: put the new key in
   `accounts.notary` and apply; an hour after the new key took over, list the
   old one in `accounts.retired_notaries` and apply again. A key that must go
-  is retired at once, with or without a new one.
+  is retired at once; name a new key as soon as there is one, and then have
+  the key lists of Google and Telegram read anew.
 - `plan` shows whether the declared signer is trusted and whether each
   retired one still is. The service lists no keys, so a trusted key the file
   does not name is not seen.
