@@ -450,7 +450,11 @@ impl Planner<'_> {
             .call()
             .await
             .map_err(|e| e.to_string());
-        self.push(AcceptsBindings { platform, accepts });
+        self.push(AcceptsBindings {
+            platform,
+            off: self.cfg.platforms.is_off(platform),
+            accepts,
+        });
     }
 
     /// The identity registry the escrow resolves through.
@@ -571,6 +575,9 @@ impl Planner<'_> {
             }
         }
 
+        if self.cfg.platforms.is_off(platform) {
+            return Ok(());
+        }
         let registered = match proof_verifier {
             Some(proof_verifier) => Some(
                 CeremonyProofVerifier::new(proof_verifier, &self.provider)

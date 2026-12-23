@@ -255,10 +255,13 @@ impl From<RegistryProofVerifier> for Item {
 }
 
 /// Whether the registry accepts a platform's bindings: true once the Proof
-/// Verifier routes the platform to a registered verifier.
+/// Verifier routes the platform to a registered verifier, and to be false
+/// while the file switches the platform off.
 pub(crate) struct AcceptsBindings {
     /// The platform.
     pub(crate) platform: &'static Platform,
+    /// Whether the file switches it off.
+    pub(crate) off: bool,
     /// `acceptsBindings(platform id)`.
     pub(crate) accepts: Answer<bool>,
 }
@@ -267,6 +270,20 @@ impl From<AcceptsBindings> for Item {
     fn from(check: AcceptsBindings) -> Self {
         let component = format!("identity_registry.accepts.{}", check.platform.key);
         match check.accepts {
+            Ok(true) if check.off => Item::new(
+                component,
+                Status::Configure,
+                "STILL accepts bindings — apply switches the platform off with \
+                 setVerifier",
+            ),
+            Ok(false) if check.off => Item::new(
+                component,
+                Status::Warn,
+                format!(
+                    "{} IS SWITCHED OFF: platforms.off lists it, and it takes no binding",
+                    check.platform.label.to_uppercase()
+                ),
+            ),
             Ok(true) => Item::new(component, Status::Ok, "accepts bindings"),
             Ok(false) => Item::new(
                 component,

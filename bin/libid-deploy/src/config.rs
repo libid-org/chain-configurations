@@ -86,6 +86,9 @@ pub struct NetworkConfig {
     /// The canonical contract addresses — DECLARED, pre-filled with the
     /// canonical table.
     pub contracts: Contracts,
+    /// Which launch platforms are switched off.
+    #[serde(default)]
+    pub platforms: Platforms,
     /// What the referral splitter is set to, on a network that declares
     /// `contracts.referral_splitter`.
     #[serde(default)]
@@ -252,6 +255,24 @@ impl NotaryService {
             .trim()
             .parse()
             .map_err(|e| anyhow!("invalid notary_service.fee_wei: {e}"))
+    }
+}
+
+/// `[platforms]` — the state of the platforms the network launches.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Platforms {
+    /// The keys of the platforms that take no binding. Their contracts stay
+    /// deployed and declared; apply takes their verifiers out of the
+    /// Supported Version Set and registers none.
+    #[serde(default)]
+    pub off: Vec<String>,
+}
+
+impl Platforms {
+    /// Whether the file switches `platform` off.
+    pub fn is_off(&self, platform: &Platform) -> bool {
+        self.off.iter().any(|key| key == platform.key)
     }
 }
 
@@ -631,7 +652,33 @@ impl NetworkConfig {
             .map_err(|e| anyhow!("network {}: {e}", self.network.name))?;
         self.validate_safes()?;
         self.funding()?;
+        self.platforms_off()?;
         Ok(())
+    }
+
+    /// The platforms the file switches off, each one this network launches,
+    /// named once.
+    pub fn platforms_off(&self) -> Result<Vec<&'static Platform>> {
+        let launched = self.contracts.launched()?;
+        let off = &self.platforms.off;
+        off.iter()
+            .enumerate()
+            .map(|(i, key)| {
+                if off[..i].contains(key) {
+                    bail!("platforms.off lists '{key}' twice");
+                }
+                launched
+                    .iter()
+                    .copied()
+                    .find(|platform| platform.key == key)
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "platforms.off lists '{key}', which '{}' does not launch",
+                            self.network.name
+                        )
+                    })
+            })
+            .collect()
     }
 
     /// The referral splitter's declared address and settings, when the
@@ -1027,6 +1074,40 @@ telegram_platform_verifier = "{telegram}"
             )
         );
         assert_eq!(cfg.notary_service.fee().unwrap(), U256::from(1000));
+    }
+
+    /// The canonical file with `off` as its `platforms.off`.
+    fn switching_off(off: &[&str]) -> NetworkConfig {
+        let text = format!("{}\n[platforms]\noff = {off:?}\n", canonical_toml());
+        toml::from_str(&text).unwrap()
+    }
+
+    /// Every launch platform is on unless the file names it.
+    #[test]
+    fn a_platform_is_off_when_the_file_names_it() {
+        let cfg: NetworkConfig = toml::from_str(&canonical_toml()).unwrap();
+        assert!(cfg.platforms_off().unwrap().is_empty());
+        let cfg = switching_off(&["github"]);
+        cfg.validate().expect("a launched platform may be off");
+        assert!(cfg.platforms.is_off(&platforms::GITHUB));
+        assert!(!cfg.platforms.is_off(&platforms::X));
+    }
+
+    /// A key that switches nothing off is refused: a typo, a platform the
+    /// network does not launch, and one named twice.
+    #[test]
+    fn a_key_that_switches_no_platform_off_is_refused() {
+        for (off, wanted) in [
+            (vec!["gihub"], "'gihub', which"),
+            (vec!["x", "x"], "'x' twice"),
+        ] {
+            let err = switching_off(&off).validate().unwrap_err().to_string();
+            assert!(err.contains(wanted), "{err}");
+        }
+        let text = format!("{}\n[platforms]\noff = [\"telegram\"]\n", canonical_toml());
+        let cfg: NetworkConfig = toml::from_str(&without(&text, &TELEGRAM_KEYS)).unwrap();
+        let err = cfg.validate().unwrap_err().to_string();
+        assert!(err.contains("does not launch"), "{err}");
     }
 
     /// The accounts of the canonical file with `retired` as its
