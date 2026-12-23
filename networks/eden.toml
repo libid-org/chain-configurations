@@ -98,7 +98,7 @@ google_platform_verifier = "0x731f3943879ccf40a21a7b84e9b7ec01776cb9cc"
 telegram_platform_verifier = "0xccfe178d593d8dd04920c36763ac7cc69999b9d4"
 # The fee receiver of a bind, set up by [referral_splitter] below: the
 # upgradeable splitter, `libid.ReferralSplitter.2`.
-referral_splitter = "0xe424f0ed601fd7df44bca8c6381de4210ca3a8ef"
+referral_splitter = "0xc22bc309d7f2c7d921835d0cbfef02ebc84f7c98"
 
 # The ceremony circuit verifiers are NOT declared here. `libid-deploy`
 # carries them: `libid-contracts` embeds each circuit's bb-generated
