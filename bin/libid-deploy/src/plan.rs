@@ -378,7 +378,8 @@ impl Planner<'_> {
             Ok(None) => self.items.push(Item::new(
                 "notary_service.signer",
                 Status::Warn,
-                "NO DECLARED NOTARY KEY IS TRUSTED, AND SIGN-INS WITH X AND GITHUB STOP: \
+                "NO DECLARED NOTARY KEY IS TRUSTED, AND SIGN-INS WITH X AND GITHUB STOP, \
+                 THOSE WITH GOOGLE AND TELEGRAM WITHIN 30 DAYS: \
                  accounts.retired_notaries lists accounts.notary",
             )),
             Err(e) => {
