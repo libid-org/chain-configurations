@@ -499,6 +499,12 @@ impl<'a> Applier<'a> {
         {
             self.notary_keys().await?;
         }
+        // So do the platforms that are switched off.
+        if !self.opts.upgrades.contains(&Upgrade::ProofVerifier)
+            && self.code_present(self.stack.proof_verifier).await?
+        {
+            self.switch_off_platforms().await?;
+        }
 
         self.install_factory(genesis, path).await?;
 
@@ -812,7 +818,66 @@ impl<'a> Applier<'a> {
         }
 
         self.upgrade_if_requested("ceremony_proof_verifier", proof_verifier)
-            .await
+            .await?;
+        self.switch_off_platforms().await
+    }
+
+    /// Take every verifier of each platform the file switches off out of the
+    /// Supported Version Set.
+    async fn switch_off_platforms(&mut self) -> Result<()> {
+        for platform in self.cfg.platforms_off()? {
+            self.switch_off(platform).await?;
+        }
+        Ok(())
+    }
+
+    /// Send `setVerifier` with the zero address for each version `platform`
+    /// has a verifier in. The set lists no versions but says when none is
+    /// left, so the versions are read upwards until then.
+    async fn switch_off(&mut self, platform: &Platform) -> Result<()> {
+        let platform_id = platform.id();
+        let version_set =
+            CeremonyProofVerifier::new(self.stack.proof_verifier, &self.provider);
+        for version in 0..=u16::MAX {
+            let verifies = version_set
+                .verifiesPlatform(platform_id)
+                .call()
+                .await
+                .map_err(|e| {
+                    anyhow!("CeremonyProofVerifier.verifiesPlatform read failed: {e}")
+                })?;
+            if !verifies {
+                return Ok(());
+            }
+            let registered = version_set
+                .verifierOf(platform_id, version)
+                .call()
+                .await
+                .map_err(|e| {
+                    anyhow!("CeremonyProofVerifier.verifierOf read failed: {e}")
+                })?;
+            if registered == Address::ZERO {
+                continue;
+            }
+            send_with_nonce_retry!(
+                version_set.setVerifier(platform_id, version, Address::ZERO),
+                format!("CeremonyProofVerifier.setVerifier({})", platform.label),
+                &self.provider,
+                self.sender
+            )?;
+            tracing::info!(
+                platform = platform.label,
+                version,
+                "Platform Verifier taken out"
+            );
+            self.summary
+                .configured
+                .push(format!("{} verifier v{version} taken out", platform.label));
+        }
+        bail!(
+            "CeremonyProofVerifier still verifies {} with no verifier in any version",
+            platform.label
+        )
     }
 
     /// Step 3, the identity registry, dispatching through the Proof Verifier.
@@ -981,7 +1046,8 @@ impl<'a> Applier<'a> {
     }
 
     /// The registry accepts a platform's bindings once its Proof Verifier
-    /// routes the platform to a registered verifier.
+    /// routes the platform to a registered verifier, and none of a platform
+    /// that is switched off.
     async fn check_accepts_bindings(&self) -> Result<()> {
         let identity_registry = self.stack.identity_registry;
         let registry = IdentityRegistry::new(identity_registry, &self.provider);
@@ -993,7 +1059,15 @@ impl<'a> Applier<'a> {
                 .map_err(|e| {
                     anyhow!("IdentityRegistry.acceptsBindings read failed: {e}")
                 })?;
-            if !accepts {
+            let off = self.cfg.platforms.is_off(platform);
+            if accepts && off {
+                bail!(
+                    "IdentityRegistry {identity_registry:#x} still accepts {} bindings \
+                     after apply switched the platform off",
+                    platform.label
+                );
+            }
+            if !accepts && !off {
                 bail!(
                     "IdentityRegistry {identity_registry:#x} accepts no {} binding after \
                      apply registered its verifier",
@@ -1332,6 +1406,9 @@ impl<'a> Applier<'a> {
         self.converge_trust_roots(platform, proxy, circuit).await?;
         if let Some(list) = platform.jwt_roots {
             self.converge_jwt_roots(platform, list, proxy).await?;
+        }
+        if self.cfg.platforms.is_off(platform) {
+            return Ok(());
         }
         self.register_verifier(platform, proxy).await
     }
