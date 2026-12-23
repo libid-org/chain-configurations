@@ -87,17 +87,21 @@ impl Applier<'_> {
                 .push(("contracts.referral_splitter".into(), deployed));
         }
 
+        self.upgrade_if_requested("referral_splitter", splitter.address)
+            .await?;
+
         let on_chain = splitter.on_chain(&self.provider, BlockId::latest()).await?;
         if !on_chain.wired_to(&stack) {
             bail!(
                 "the ReferralSplitter at {:#x} takes fees from {:#x} and pays through \
-                 {:#x}, not the declared IdentityRegistry {:#x} and HandleEscrow {:#x}. \
-                 Neither moves: a new canonical splitter name deploys another",
+                 {:#x}, not the declared IdentityRegistry {:#x} and HandleEscrow {:#x}; \
+                 {}",
                 splitter.address,
                 on_chain.registry,
                 on_chain.escrow,
                 stack.identity_registry,
-                stack.handle_escrow
+                stack.handle_escrow,
+                splitter.version.shape.rewiring()
             );
         }
         let changes = on_chain.settings.changes_to(&splitter.settings);

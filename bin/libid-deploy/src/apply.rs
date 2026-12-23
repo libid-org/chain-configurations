@@ -87,10 +87,12 @@ use libid_contracts::{
         escrow::HandleEscrow,
         factory::LibidFactory,
         identity::IdentityRegistry,
+        proxy::IUUPSUpgradeable,
     },
     deploy::{
         deploy_contract_from,
-        upgrade_uups,
+        Mined,
+        ProxyReads,
     },
     factory::{
         ensure_create2_deployer,
@@ -130,6 +132,7 @@ use crate::{
         RpcEndpoint,
     },
     signer::SignerSource,
+    splitter::Version,
 };
 
 /// A component an operator can explicitly upgrade. Every one is a UUPS
@@ -160,6 +163,11 @@ pub enum Upgrade {
     GooglePlatformVerifier,
     /// The `telegram/v1` Platform Verifier.
     TelegramPlatformVerifier,
+    /// The upgradeable referral splitter, onto an implementation taking
+    /// fees from the declared identity registry and paying through its
+    /// escrow — its owner and settings survive. Refused where the network
+    /// declares the first splitter, which is no proxy.
+    ReferralSplitter,
 }
 
 impl Upgrade {
@@ -176,6 +184,7 @@ impl Upgrade {
             Self::GitHubPlatformVerifier => platforms::GITHUB.contracts_key,
             Self::GooglePlatformVerifier => platforms::GOOGLE.contracts_key,
             Self::TelegramPlatformVerifier => platforms::TELEGRAM.contracts_key,
+            Self::ReferralSplitter => "referral_splitter",
         }
     }
 
@@ -192,6 +201,7 @@ impl Upgrade {
             Self::GitHubPlatformVerifier => platforms::GITHUB.contract(),
             Self::GooglePlatformVerifier => platforms::GOOGLE.contract(),
             Self::TelegramPlatformVerifier => platforms::TELEGRAM.contract(),
+            Self::ReferralSplitter => Version::UPGRADEABLE.contract,
         }
     }
 
@@ -207,6 +217,7 @@ impl Upgrade {
         "github-platform-verifier",
         "google-platform-verifier",
         "telegram-platform-verifier",
+        "referral-splitter",
     ];
 }
 
@@ -223,6 +234,7 @@ impl fmt::Display for Upgrade {
             Self::GitHubPlatformVerifier => "github-platform-verifier",
             Self::GooglePlatformVerifier => "google-platform-verifier",
             Self::TelegramPlatformVerifier => "telegram-platform-verifier",
+            Self::ReferralSplitter => "referral-splitter",
         })
     }
 }
@@ -242,6 +254,7 @@ impl FromStr for Upgrade {
             "github-platform-verifier" => Ok(Self::GitHubPlatformVerifier),
             "google-platform-verifier" => Ok(Self::GooglePlatformVerifier),
             "telegram-platform-verifier" => Ok(Self::TelegramPlatformVerifier),
+            "referral-splitter" => Ok(Self::ReferralSplitter),
             other => bail!(
                 "unknown upgrade component '{other}' (expected {})",
                 Self::VALUES.join(", ")
@@ -450,7 +463,8 @@ impl<'a> Applier<'a> {
             );
         }
         // An upgrade of a contract this network does not launch would run
-        // nowhere; refuse it before anything is sent.
+        // nowhere, and one with no implementation to replace changes
+        // nothing; refuse either before anything is sent.
         for upgrade in &self.opts.upgrades {
             let key = upgrade.contracts_key();
             if self
@@ -467,6 +481,8 @@ impl<'a> Applier<'a> {
                     path.display()
                 );
             }
+            self.implementation_code(*upgrade)
+                .context("--upgrade refused: nothing was sent")?;
         }
 
         let notary_signer = self.cfg.accounts.notary_address()?;
@@ -1411,20 +1427,56 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    /// Replace a UUPS proxy's implementation with a freshly deployed one of
-    /// `upgrade`'s contract. The entry address, its storage and its owner
-    /// all survive; an upgrade the proxy's EIP-1967 slot does not show is an
-    /// error.
-    async fn upgrade_proxy(&self, upgrade: Upgrade, proxy: Address) -> Result<Address> {
-        Ok(upgrade_uups(
+    /// The creation code, constructor arguments included, of the
+    /// implementation `upgrade` puts behind its proxy.
+    fn implementation_code(&self, upgrade: Upgrade) -> Result<Bytes> {
+        match upgrade {
+            Upgrade::ReferralSplitter => self
+                .cfg
+                .splitter()?
+                .context("no contracts.referral_splitter is declared")?
+                .implementation(&self.artifacts, &self.stack),
+            _ => Ok(self.artifacts.bytecode(upgrade.contract())?),
+        }
+    }
+
+    /// Replace a UUPS proxy's implementation with one freshly deployed from
+    /// `code`, `upgrade`'s contract with its constructor arguments: the
+    /// steps of `upgrade_uups`, which deploys without them. The entry
+    /// address, its storage and its owner all survive; an upgrade the
+    /// proxy's EIP-1967 slot does not show is an error.
+    async fn upgrade_proxy(
+        &self,
+        upgrade: Upgrade,
+        proxy: Address,
+        code: Bytes,
+    ) -> Result<Address> {
+        let contract = upgrade.contract();
+        let new_impl = deploy_contract_from(
             &self.provider,
-            &self.artifacts,
-            proxy,
-            upgrade.contract(),
-            Bytes::new(),
+            code,
+            &format!("{contract} (new impl)"),
             Some(self.sender),
         )
-        .await?)
+        .await?;
+        let receipt = send_with_nonce_retry!(
+            IUUPSUpgradeable::new(proxy, &self.provider)
+                .upgradeToAndCall(new_impl, Bytes::new()),
+            format!("{contract}.upgradeToAndCall"),
+            &self.provider,
+            self.sender
+        )?;
+        let found = self
+            .provider
+            .implementation_of(proxy, receipt.block())
+            .await?;
+        if found != new_impl {
+            bail!(
+                "{contract} at {proxy:#x} runs {found:#x} after upgradeToAndCall, not \
+                 the new implementation {new_impl:#x}"
+            );
+        }
+        Ok(new_impl)
     }
 
     /// Run the `--upgrade`s that name the proxy under `[contracts].<key>`.
@@ -1443,7 +1495,8 @@ impl<'a> Applier<'a> {
             .filter(|u| u.contracts_key() == key)
             .collect();
         for upgrade in requested {
-            let new_impl = self.upgrade_proxy(upgrade, proxy).await?;
+            let code = self.implementation_code(upgrade)?;
+            let new_impl = self.upgrade_proxy(upgrade, proxy, code).await?;
             tracing::info!(
                 contract = upgrade.contract(),
                 %proxy,

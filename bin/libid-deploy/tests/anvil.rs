@@ -342,6 +342,16 @@ fn circuit_verifier_address(circuit: Circuit) -> Address {
     predict_address(factory, &circuits::factory_name(circuit).unwrap())
 }
 
+/// Every `--upgrade` but the referral splitter's, which a file without one
+/// refuses and which has its own test.
+fn upgrades_of_a_file_without_a_splitter() -> Vec<apply::Upgrade> {
+    apply::Upgrade::VALUES
+        .iter()
+        .filter(|v| **v != "referral-splitter")
+        .map(|v| v.parse().expect("value parses"))
+        .collect()
+}
+
 /// The critical test: pre-filled declarative config → fresh apply on a
 /// virgin anvil lands everything AT the declared addresses → second apply
 /// is a no-op without any flag → the config file is BYTE-IDENTICAL through
@@ -506,10 +516,8 @@ async fn declarative_apply_cycle_never_touches_the_config() {
     );
 
     // Every explicit upgrade runs, and the state behind each proxy survives.
-    let upgrades: Vec<apply::Upgrade> = apply::Upgrade::VALUES
-        .iter()
-        .map(|v| v.parse().expect("value parses"))
-        .collect();
+    let upgrades = upgrades_of_a_file_without_a_splitter();
+    let requested = upgrades.len();
     let upgraded = apply_with(
         &path,
         apply::Options {
@@ -518,7 +526,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         },
     )
     .await;
-    assert_eq!(upgraded.upgraded.len(), apply::Upgrade::VALUES.len());
+    assert_eq!(upgraded.upgraded.len(), requested);
     assert_eq!(
         service.fee().call().await.unwrap(),
         U256::from(NOTARY_FEE_WEI)
@@ -1156,10 +1164,8 @@ async fn platform_verifiers_deploy_wire_and_register() {
     }
 
     // Every verifier upgrades, and its trust roots survive.
-    let upgrades: Vec<apply::Upgrade> = apply::Upgrade::VALUES
-        .iter()
-        .map(|v| v.parse().expect("value parses"))
-        .collect();
+    let upgrades = upgrades_of_a_file_without_a_splitter();
+    let requested = upgrades.len();
     let upgraded = apply_with(
         &path,
         apply::Options {
@@ -1168,7 +1174,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
         },
     )
     .await;
-    assert_eq!(upgraded.upgraded.len(), apply::Upgrade::VALUES.len());
+    assert_eq!(upgraded.upgraded.len(), requested);
     for platform in platforms::LAUNCH {
         let proxy: Address = cfg.contracts.address(platform.contracts_key).unwrap();
         let circuit = circuit_verifier_address(platform.circuit());
@@ -2847,6 +2853,167 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
     assert_eq!(
         settled.status_of("identity_registry.fee_call"),
         Some(Status::Ok)
+    );
+}
+
+/// `--upgrade referral-splitter` replaces the implementation behind the
+/// upgradeable splitter with a freshly deployed one, built on the declared
+/// identity registry and escrow. The proxy keeps its address, owner and
+/// settings, allows no discount, and a referred bind pays it before and
+/// after. Storage compatibility with the 0.27 layout is libID-contracts'
+/// own check: its storage layout and upgrade test.
+#[tokio::test]
+async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let stack = cfg.contracts.stack().unwrap();
+    let declared = cfg.splitter().unwrap().expect("the file declares one");
+    let splitter = declared.address;
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let contract = ReferralSplitterV2::new(splitter, &provider);
+
+    let x = platforms::platform_id(platforms::X.key);
+    let referrer = IdentityRegistry::new(stack.identity_registry, &provider)
+        .handleNodeOf(x, "alice".into())
+        .call()
+        .await
+        .unwrap();
+    let fee = U256::from(SPLITTER_FEE_WEI);
+    let share = fee * U256::from(3_000) / U256::from(10_000);
+    let before = provider
+        .pay_bind_fee(&stack, splitter, referrer, fee)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
+    assert_eq!((before.share, before.outcome), (share, 0));
+    let deployed_impl = provider
+        .implementation_of(splitter, BlockId::latest())
+        .await
+        .unwrap();
+    let on_chain = declared
+        .on_chain(&provider, BlockId::latest())
+        .await
+        .unwrap();
+
+    let upgraded = apply_with(
+        &path,
+        apply::Options {
+            upgrades: vec!["referral-splitter".parse().unwrap()],
+            ..Default::default()
+        },
+    )
+    .await;
+    let implementation = provider
+        .implementation_of(splitter, BlockId::latest())
+        .await
+        .unwrap();
+    assert_ne!(implementation, deployed_impl);
+    assert_eq!(
+        upgraded.upgraded,
+        [format!("ReferralSplitterV2 -> {implementation:#x}")]
+    );
+    assert!(upgraded.deployed.is_empty(), "{:?}", upgraded.deployed);
+    assert!(upgraded.configured.is_empty(), "{:?}", upgraded.configured);
+    let new = ReferralSplitterV2::new(implementation, &provider);
+    assert_eq!(
+        new.REGISTRY().call().await.unwrap(),
+        stack.identity_registry
+    );
+    assert_eq!(new.ESCROW().call().await.unwrap(), stack.handle_escrow);
+
+    // Everything the proxy held survives, and it allows no discount.
+    let after = declared
+        .on_chain(&provider, BlockId::latest())
+        .await
+        .unwrap();
+    assert_eq!(after.owner, on_chain.owner);
+    assert_eq!(
+        (after.registry, after.escrow, after.settings),
+        (on_chain.registry, on_chain.escrow, on_chain.settings)
+    );
+    assert_eq!(after.settings, declared.settings);
+    assert!(after.wired_to(&stack));
+    assert!(contract.discounts().call().await.unwrap().is_empty());
+
+    let again = provider
+        .pay_bind_fee(&stack, splitter, referrer, fee)
+        .await
+        .decoded_log::<ReferralSplitterV2::BindFee>()
+        .expect("a BindFee log");
+    assert_eq!((again.paid, again.share, again.outcome), (fee, share, 0));
+    let escrow = HandleEscrow::new(stack.handle_escrow, &provider);
+    let native = escrow.NATIVE().call().await.unwrap();
+    assert_eq!(
+        escrow.escrowed(referrer, native).call().await.unwrap(),
+        share * U256::from(2)
+    );
+}
+
+/// The first splitter is no proxy, so `--upgrade referral-splitter` on a
+/// network that declares it is refused before anything is sent, the
+/// upgrade of the Notary Service, whose step runs first, included.
+#[tokio::test]
+async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    DeclaredSplitter {
+        address: first_splitter_address(),
+        treasury: TREASURY,
+        share_bps: 3_000,
+        fee_wei: SPLITTER_FEE_WEI,
+    }
+    .write(&path);
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let err = Applier::connect(
+        &cfg,
+        &file_rpc(&cfg),
+        &signer,
+        apply::Options {
+            upgrades: vec![
+                "notary-service".parse().unwrap(),
+                "referral-splitter".parse().unwrap(),
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await
+    .expect_err("the first splitter has no implementation to replace");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("ReferralSplitter, which is no proxy"),
+        "got: {message}"
+    );
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
     );
 }
 

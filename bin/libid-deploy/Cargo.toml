@@ -9,7 +9,7 @@ description = "Applies per-network declarative configuration to chains: every ca
 publish = false
 
 [dependencies]
-libid-contracts = "0.27.0"
+libid-contracts = "0.28.0"
 # The generated platform table: platform keys, whose keccak256 is the
 # on-chain platform id. A key retyped here would name a platform no deployed
 # verifier serves.
