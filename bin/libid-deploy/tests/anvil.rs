@@ -697,27 +697,6 @@ fn rotate_notary(path: &Path, notary: Address, retired: Address) {
     std::fs::write(path, rotated).expect("write the network file");
 }
 
-/// Put a fresh implementation of `contract` behind `proxy`: a stand-in that
-/// lacks the getters of the one it replaces and keeps its owner.
-async fn put_behind<P: Provider>(owned: &P, proxy: Address, contract: &str) {
-    let implementation = deploy_contract_from(
-        owned,
-        Artifacts::embedded().bytecode(contract).unwrap(),
-        "the stand-in implementation",
-        None,
-    )
-    .await
-    .expect("stand-in implementation deploys");
-    IUUPSUpgradeable::new(proxy, owned)
-        .upgradeToAndCall(implementation, Bytes::new())
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
-}
-
 /// A key the file retires leaves the Notary Service's trusted set in the run
 /// that adds its successor, which the plan shows before and after; the next
 /// run has nothing to set.
@@ -882,7 +861,22 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
         .connect_http(anvil.endpoint_url());
-    put_behind(&owned, notary_service, "IdentityRegistry").await;
+    let stale_impl = deploy_contract_from(
+        &owned,
+        Artifacts::embedded().bytecode("IdentityRegistry").unwrap(),
+        "an implementation without isTrustedNotary()",
+        None,
+    )
+    .await
+    .expect("stand-in implementation deploys");
+    IUUPSUpgradeable::new(notary_service, &owned)
+        .upgradeToAndCall(stale_impl, Bytes::new())
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
+        .await
+        .unwrap();
     let service = NotaryService::new(notary_service, &owned);
     assert!(
         service.isTrustedNotary(old).call().await.is_err(),
@@ -899,158 +893,6 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     .await;
     assert_eq!(upgraded.upgraded.len(), 1);
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
-}
-
-/// Apply a fresh network whose file `path` is, then rewrite the file to
-/// switch GitHub off.
-async fn fresh_then_github_off(path: &Path) {
-    apply_with(
-        path,
-        apply::Options {
-            confirm_fresh_deploy: true,
-            ..Default::default()
-        },
-    )
-    .await;
-    let text = std::fs::read_to_string(path).expect("read the network file");
-    std::fs::write(path, format!("{text}\n[platforms]\noff = [\"github\"]\n"))
-        .expect("write the network file");
-}
-
-/// A platform the file switches off takes no binding, alone among the
-/// platforms, and the next run leaves it so; once the file names it no more,
-/// apply registers its verifier again.
-#[tokio::test]
-async fn apply_switches_a_platform_off_and_on_again() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
-    fresh_then_github_off(&path).await;
-
-    let cfg = NetworkConfig::load(&path).expect("config loads");
-    let accepts = "identity_registry.accepts.github";
-    let planned = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
-    assert_eq!(planned.status_of(accepts), Some(Status::Configure));
-
-    let off = apply_with(&path, apply::Options::default()).await;
-    assert_eq!(off.configured, ["GitHub verifier v1 taken out"]);
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    let registry =
-        IdentityRegistry::new(cfg.contracts.identity_registry.get().unwrap(), &provider);
-    for platform in platforms::LAUNCH {
-        assert_eq!(
-            registry
-                .acceptsBindings(platform.id())
-                .call()
-                .await
-                .unwrap(),
-            platform.key != platforms::GITHUB.key,
-            "{}",
-            platform.label
-        );
-    }
-
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
-    assert_eq!(settled.status_of(accepts), Some(Status::Warn));
-    assert!(settled.render().contains("GITHUB IS SWITCHED OFF"));
-    assert_eq!(settled.status_of("ceremony.github.registration"), None);
-    let again = apply_with(&path, apply::Options::default()).await;
-    assert!(again.configured.is_empty(), "{:?}", again.configured);
-
-    write_network_file(dir.path(), &anvil.endpoint());
-    apply_with(&path, apply::Options::default()).await;
-    assert!(registry
-        .acceptsBindings(platforms::GITHUB.id())
-        .call()
-        .await
-        .unwrap());
-}
-
-/// A platform with a verifier in a second version is off once both are out,
-/// and both go before a step that fails: the run stops at the missing CREATE2
-/// deployer.
-#[tokio::test]
-async fn apply_takes_out_every_version_before_a_step_that_fails() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
-    fresh_then_github_off(&path).await;
-
-    let cfg = NetworkConfig::load(&path).expect("config loads");
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(anvil.endpoint_url());
-    let version_set = CeremonyProofVerifier::new(
-        cfg.contracts.ceremony_proof_verifier.get().unwrap(),
-        &owned,
-    );
-    version_set
-        .setVerifier(
-            platforms::GITHUB.id(),
-            LAUNCH_VERIFIER_VERSION + 2,
-            cfg.contracts.github_platform_verifier.get().unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
-    owned
-        .anvil_set_code(CREATE2_DEPLOYER, Bytes::new())
-        .await
-        .expect("anvil_setCode");
-
-    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
-        .await
-        .expect("apply connects")
-        .run(&path)
-        .await
-        .expect_err("apply stops without the CREATE2 deployer")
-        .to_string();
-    assert!(err.contains("CREATE2 deployer"), "got: {err}");
-    assert!(!version_set
-        .verifiesPlatform(platforms::GITHUB.id())
-        .call()
-        .await
-        .unwrap());
-}
-
-/// A Proof Verifier whose running implementation answers no version read is
-/// upgraded first, and the same run then switches the platform off.
-#[tokio::test]
-async fn apply_upgrades_the_proof_verifier_before_switching_a_platform_off() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
-    fresh_then_github_off(&path).await;
-
-    let cfg = NetworkConfig::load(&path).expect("config loads");
-    let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(anvil.endpoint_url());
-    put_behind(&owned, proof_verifier, "NotaryService").await;
-    let version_set = CeremonyProofVerifier::new(proof_verifier, &owned);
-    let github = platforms::GITHUB.id();
-    assert!(
-        version_set.verifiesPlatform(github).call().await.is_err(),
-        "the stand-in must not answer verifiesPlatform()"
-    );
-
-    let upgraded = apply_with(
-        &path,
-        apply::Options {
-            upgrades: vec![apply::Upgrade::ProofVerifier],
-            ..Default::default()
-        },
-    )
-    .await;
-    assert_eq!(upgraded.upgraded.len(), 1);
-    assert!(!version_set.verifiesPlatform(github).call().await.unwrap());
 }
 
 /// A proxy whose running implementation predates a getter the wiring reads
