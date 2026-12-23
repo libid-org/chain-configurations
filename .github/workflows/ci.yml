@@ -62,6 +62,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # apply.yml passes the balance and apply output through this `redact`.
+      - name: Redact test
+        run: bash .github/redact-test.sh
+
       # anvil for the integration tests.
       - id: foundry
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1

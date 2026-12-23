@@ -16,8 +16,13 @@ name: Apply
 # network. The `apply` job's endpoint is the `RPC_URL` secret of the
 # network's GitHub environment, passed as `--rpc-url` on every call; the
 # provider's key rides in that URL. GitHub masks the value in the job log;
-# the apply summary is written through `redact` because a summary is not
-# masked, and libid-deploy itself names an endpoint by its origin alone.
+# the balance check's and the apply's output, and the apply summary built
+# from it, pass through `redact` before the log or a file, because a summary
+# is not masked and the mask matches the value's exact bytes alone. `redact`
+# replaces the value and each part of it long enough to be a key, in any
+# host spelling, and libid-deploy itself names an endpoint by its origin
+# alone. The apply job never sets RUST_LOG: at debug, the HTTP client's
+# request span logs each request's whole URL.
 #
 # THIS WORKFLOW IS MANUAL ONLY. It never runs on push. `mode: plan` (the
 # default) runs the plan job alone; `mode: apply` runs it, then the apply
@@ -484,8 +489,10 @@ jobs:
           RPC_URL: ${{ secrets.RPC_URL }}
         run: |
           set -euo pipefail
-          bal=$(cast balance "$ADDR" --rpc-url "$RPC_URL")
-          echo "deployer balance: $(cast from-wei "$bal") (native)"
+          source .github/redact.sh
+          bal=$({ cast balance "$ADDR" --rpc-url "$RPC_URL" 2>&1 1>&3 | redact >&2; } 3>&1)
+          native=$(cast from-wei "$bal")
+          echo "deployer balance: $native (native)"
           if [ "$bal" = "0" ]; then
             echo "::error::deployer $ADDR has zero balance — fund it before applying."
             exit 1
@@ -501,17 +508,17 @@ jobs:
           FUND: ${{ inputs.fund }}
         run: |
           set -euo pipefail
-          redact() { python3 -c 'import os, sys; s = sys.stdin.read(); u = os.environ.get("RPC_URL", ""); sys.stdout.write(s.replace(u, "<RPC_URL>") if u else s)'; }
+          source .github/redact.sh
           args=(--network "$NETWORK_FILE" --rpc-url "$RPC_URL" --yes)
           # The signer defaults to aws.kms_deployer from the network file.
           [ -n "$UPGRADE" ] && args+=(--upgrade "$UPGRADE")
           [ "$CONFIRM_FRESH" = "true" ] && args+=(--confirm-fresh-deploy)
           [ "$FUND" = "true" ] && args+=(--fund)
-          ./libid-deploy apply "${args[@]}" 2>&1 | tee /tmp/apply.log
+          ./libid-deploy apply "${args[@]}" 2>&1 | redact | tee /tmp/apply.log
           {
             echo "### Apply — ${{ inputs.network }}"
             echo '```'
-            tail -60 /tmp/apply.log | redact
+            tail -60 /tmp/apply.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
