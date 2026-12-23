@@ -40,8 +40,8 @@ kms_deployer = ""
 # `notary` is the notary SIGNER — the identity whose attestations the whole
 # stack accepts. The Notary Service CONTRACT (`contracts.notary_service`
 # below) holds the trusted key set: apply initializes it with this key and
-# adds it when it is missing. Dropping an outgoing key is a separate
-# governance call, so a rotation can overlap.
+# adds it when it is missing. Each key in `retired_notaries` is taken out of
+# the set and never added.
 #
 # `deployer` is the address `kms_deployer` derives to: the genesis admin baked
 # into the factory's init code, so the whole `[contracts]` table below follows
