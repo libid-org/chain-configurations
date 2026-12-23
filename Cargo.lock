@@ -3244,9 +3244,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libid-contracts"
-version = "0.28.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44cdedd4365741fdc3165464fedeb13ed2d6ec16fd638e2bb6e5b23317161457"
+checksum = "b32ed5cc59efe9842a1cfc50843d0e7ddd2909296d10c827f864d81443092031"
 dependencies = [
  "alloy",
  "include_dir",

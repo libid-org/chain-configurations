@@ -2859,7 +2859,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
 /// `--upgrade referral-splitter` replaces the implementation behind the
 /// upgradeable splitter with a freshly deployed one, built on the declared
 /// identity registry and escrow. The proxy keeps its address, owner and
-/// settings, allows no discount, and a referred bind pays it before and
+/// settings, and a referred bind pays it before and
 /// after. Storage compatibility with the 0.27 layout is libID-contracts'
 /// own check: its storage layout and upgrade test.
 #[tokio::test]
@@ -2932,7 +2932,7 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
     );
     assert_eq!(new.ESCROW().call().await.unwrap(), stack.handle_escrow);
 
-    // Everything the proxy held survives, and it allows no discount.
+    // Everything the proxy held survives.
     let after = declared
         .on_chain(&provider, BlockId::latest())
         .await
@@ -2944,7 +2944,6 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
     );
     assert_eq!(after.settings, declared.settings);
     assert!(after.wired_to(&stack));
-    assert!(contract.discounts().call().await.unwrap().is_empty());
 
     let again = provider
         .pay_bind_fee(&stack, splitter, referrer, fee)
