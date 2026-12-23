@@ -87,6 +87,10 @@ impl From<Create2Deployer> for Item {
     }
 }
 
+/// What the plan cannot see: the service answers for one key and lists none.
+const UNNAMED_KEYS: &str = "A trusted key this file does not name is not seen: the \
+                            service lists none";
+
 /// Whether the Notary Service trusts the declared notary signer.
 pub(crate) struct NotarySigner {
     /// The declared `accounts.notary`.
@@ -102,15 +106,14 @@ impl From<NotarySigner> for Item {
             Ok(true) => Item::new(
                 "notary_service.signer",
                 Status::Ok,
-                format!("{signer:#x} is trusted"),
+                format!("{signer:#x} is trusted. {UNNAMED_KEYS}"),
             ),
             Ok(false) => Item::new(
                 "notary_service.signer",
                 Status::Configure,
                 format!(
-                    "{signer:#x} is NOT trusted — apply would setNotary it. Untrusting \
-                     the outgoing key is a separate governance call, so a rotation can \
-                     overlap"
+                    "{signer:#x} is NOT trusted — apply would setNotary it. \
+                     {UNNAMED_KEYS}"
                 ),
             ),
             Err(e) => Item::new(
@@ -119,6 +122,32 @@ impl From<NotarySigner> for Item {
                 format!("isTrustedNotary read failed: {e}"),
             ),
         }
+    }
+}
+
+/// Whether the Notary Service still trusts a retired notary signer.
+pub(crate) struct RetiredNotary {
+    /// One of the declared `accounts.retired_notaries`.
+    pub(crate) key: Address,
+    /// `isTrustedNotary(key)`.
+    pub(crate) trusted: Answer<bool>,
+}
+
+impl From<RetiredNotary> for Item {
+    fn from(check: RetiredNotary) -> Self {
+        let key = check.key;
+        let (status, detail) = match check.trusted {
+            Ok(false) => (Status::Ok, format!("{key:#x} is not trusted")),
+            Ok(true) => (
+                Status::Configure,
+                format!("{key:#x} is STILL trusted — apply takes it out with setNotary"),
+            ),
+            Err(e) => (
+                Status::Warn,
+                format!("isTrustedNotary({key:#x}) read failed: {e}"),
+            ),
+        };
+        Item::new("notary_service.retired_notary", status, detail)
     }
 }
 
