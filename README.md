@@ -366,6 +366,8 @@ The notary split:
   `accounts.notary` and apply; an hour after the new key took over, list the
   old one in `accounts.retired_notaries` and apply again. A key that must go
   is retired at once, with or without a new one.
+- A file with `retired_notaries` needs `libid-deploy` v0.28.0 or later; an
+  older one refuses the file and sends nothing.
 - `plan` shows whether the declared signer is trusted and whether each
   retired one still is. The service lists no keys, so a trusted key the file
   does not name is not seen.
