@@ -286,6 +286,7 @@ KMS key, which never leaves AWS.
 | `[accounts]` | input | `notary` (the notary **signer** — see below), `retired_notaries` (notary signers no longer trusted; optional), `owner` (the operational owner the factory ends up with; empty = the deployer) — addresses of **keys**, not contracts |
 | `[notary_service]` | input | `fee_wei` — what one attestation verification costs, as a decimal string; `fee_recipient` — where `sweep` sends the accrued fees (optional) |
 | `[contracts]` | declared | `factory`, `notary_service`, `ceremony_proof_verifier`, `identity_registry`, `handle_escrow`, `google_jwt_roots`, `x_platform_verifier`, `github_platform_verifier`, `google_platform_verifier` — always present, pre-filled with the canonical table, validated against the prediction; `telegram_jwt_roots` and `telegram_platform_verifier` — both or neither, on a network that launches Telegram, validated the same way; `referral_splitter` — on a network that has one, validated the same way |
+| `[platforms]` | input | `off` — the keys of the launched platforms that are switched off, of `x`, `github`, `google` and `telegram` (optional) — see below |
 | `[referral_splitter]` | input | with `contracts.referral_splitter` and only with it: `share_bps` (0 to 10 000), `fee_wei` (a decimal string above zero, and above one for `libid.ReferralSplitter.2`, where one wei is the waived fee: what every bind through the splitter pays, referral or not; the splitter reverts any other amount, and the site reads it from the splitter) and `treasury`. The deploy sets all three; apply sends each setter whose value differs on-chain while the deployer owns the splitter, and otherwise reports the calls its owner signs |
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
@@ -370,6 +371,21 @@ The notary split:
   retired one still is. The service lists no keys, so a trusted key the file
   does not name is not seen.
 
+Switching a platform off:
+
+- `apply` takes the verifiers of each platform in `platforms.off` out of the
+  Proof Verifier, in every version, and registers none. On a deployed
+  service this comes before every other step but the notary keys, except
+  that an `--upgrade proof-verifier` runs first. The next run leaves it so.
+- While a platform is off, no handle on it can be linked or move to another
+  wallet, and a payment to a handle nobody holds is refused. Handles already
+  linked stay with their holder and resolve as before, payments to them
+  arrive, and the other platforms work as before.
+- Taken out of the list, the platform is on again with the next `apply`,
+  which registers its declared verifier.
+- `plan` says in capitals which platform is off. A key the network does not
+  launch, or one listed twice, is refused before anything is sent.
+
 Declared-address semantics:
 
 - Every canonical key is **always present and pre-filled** with the
@@ -383,7 +399,7 @@ Declared-address semantics:
   network — that first apply publishes the entire declared stack). With
   the factory present, apply converges incrementally without the flag.
 - After registration apply reads `acceptsBindings` for every platform and
-  fails if the registry still refuses one.
+  fails if the registry still refuses one, or accepts one that is off.
 
 ## The agent link's fee bound
 
