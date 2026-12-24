@@ -131,6 +131,7 @@ use crate::{
         DevChain,
         RpcEndpoint,
     },
+    send_once::SendOnce,
     signer::SignerSource,
     splitter::Version,
 };
@@ -392,7 +393,8 @@ impl<'a> Applier<'a> {
         // No signed send goes out above the network's fee cap, whatever the
         // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
         // block, retried while the backend lacks it: a load-balanced endpoint
-        // can answer `latest` from a backend one block behind.
+        // can answer `latest` from a backend one block behind. A send is never retried:
+        // the node may have taken the one whose answer is lost.
         let client = rpc.client(
             ClientBuilder::default()
                 .layer(FeeCap::new(
@@ -400,7 +402,7 @@ impl<'a> Applier<'a> {
                     cfg.network.max_fee_per_gas,
                 ))
                 .layer(Landed::default())
-                .layer(Landed::retry()),
+                .layer(SendOnce::around(Landed::retry())),
         );
         let provider = ProviderBuilder::new()
             .wallet(wallet)

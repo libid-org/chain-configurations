@@ -478,8 +478,10 @@ balance is below `top_up_to_wei`, and nothing otherwise: one run sends at
 most `top_up_to_wei`, and a rerun sends nothing more. Apply checks the
 receipt and reads the balance again; a balance still below the target
 after the top-up is logged, not refused, since the address may spend in
-the same block. The top-ups run last, after the Safes, so a run that
-fails earlier sends none.
+the same block. When the endpoint loses the answer to a send, the run
+ends with an error and the next run reads the balance anew: no
+transaction is sent a second time. The top-ups run last, after the
+Safes, so a run that fails earlier sends none.
 
 `--fund` runs a full apply: run `plan` first and fund only when it shows
 nothing but `funding.*` lines.

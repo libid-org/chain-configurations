@@ -3554,6 +3554,67 @@ async fn apply_fund_tops_a_wallet_up_to_its_target_once() {
     assert_eq!(settled.status_of("funding.e2e"), Some(Status::Ok));
 }
 
+/// A top-up whose send reaches the node but is answered `503` is sent once:
+/// the run ends with an error, the wallet holds its target, and the next run
+/// sends nothing.
+#[tokio::test]
+async fn a_top_up_whose_answer_is_lost_is_sent_once() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let wallet: Address = E2E_WALLET.parse().unwrap();
+    let target = U256::from(TOP_UP_TO_WEI);
+    provider
+        .anvil_set_balance(wallet, U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+
+    let unanswered = SkewedRpc::start(anvil.endpoint_url(), Skew::SendUnanswered).await;
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let fund = || apply::Options {
+        fund: true,
+        ..Default::default()
+    };
+    let ended = Applier::connect(
+        &cfg,
+        &override_rpc(&cfg, unanswered.endpoint()),
+        &signer,
+        fund(),
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await;
+    assert_eq!(provider.get_balance(wallet).await.unwrap(), target);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce + 1
+    );
+    let err = ended.expect_err("the send was not answered").to_string();
+    assert!(err.contains("funding.e2e top-up send failed"), "{err}");
+    assert!(err.contains("503"), "{err}");
+
+    let again = apply_with(&path, fund()).await;
+    assert!(again.funded.is_empty(), "{:?}", again.funded);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce + 1
+    );
+}
+
 /// A wallet at or above its target gets nothing from `apply --fund`.
 #[tokio::test]
 async fn apply_fund_sends_nothing_to_a_wallet_at_or_above_its_target() {

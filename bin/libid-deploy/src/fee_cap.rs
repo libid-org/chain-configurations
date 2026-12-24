@@ -61,6 +61,20 @@ const SEND: &str = "eth_send";
 /// The send a dev chain's node signs itself.
 const SEND_UNSIGNED: &str = "eth_sendTransaction";
 
+/// Whether a request sends a transaction.
+pub(crate) trait Sends {
+    /// Its method is an `eth_send*`, in any letter case.
+    fn sends(&self) -> bool;
+}
+
+impl Sends for SerializedRequest {
+    fn sends(&self) -> bool {
+        self.method()
+            .get(..SEND.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SEND))
+    }
+}
+
 /// The layer: the network's name, which refusals carry, and its cap in wei
 /// per gas.
 #[derive(Clone, Debug)]
@@ -83,10 +97,7 @@ impl FeeCap {
     /// sends by a method whose fee it does not read.
     pub fn check(&self, request: &SerializedRequest) -> Result<(), TransportError> {
         let method = request.method();
-        let sends = method
-            .get(..SEND.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SEND));
-        if !sends || method == SEND_UNSIGNED {
+        if !request.sends() || method == SEND_UNSIGNED {
             return Ok(());
         }
         if !method.starts_with(SEND_RAW) {
