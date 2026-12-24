@@ -573,10 +573,11 @@ impl From<TrustRoots> for Item {
                      apply sends setTrustRoots"
                 ),
             ),
-            (Err(e), _) | (_, Err(e)) => Item::new(component, Status::Warn, {
-                let _ = e;
-                "trust-root read failed"
-            }),
+            (Err(e), _) | (_, Err(e)) => Item::new(
+                component,
+                Status::Warn,
+                format!("trust-root read failed: {e}"),
+            ),
         }
     }
 }
