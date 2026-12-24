@@ -18,8 +18,10 @@ use libid_deploy::{
         Applier,
     },
     config::NetworkConfig,
+    names,
     plan::Plan,
     rpc::RpcEndpoint,
+    safes,
     signer::SignerSource,
 };
 use tracing_subscriber::EnvFilter;
@@ -176,13 +178,10 @@ async fn main() -> Result<()> {
             if print_addresses {
                 let cfg = NetworkConfig::read(&network)?;
                 let genesis = cfg.accounts.factory_genesis()?;
-                print!("{}", libid_deploy::names::render_address_table(genesis)?);
+                print!("{}", names::render_address_table(genesis)?);
                 print!(
                     "{}",
-                    libid_deploy::safes::render_address_table(
-                        genesis.admin,
-                        cfg.safes.keys()
-                    )
+                    safes::render_address_table(genesis.admin, cfg.safes.keys())
                 );
                 return Ok(());
             }
