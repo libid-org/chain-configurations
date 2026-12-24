@@ -26,6 +26,7 @@
 //! that pins the new hash, followed by `setTrustRoots`.
 
 use alloy::{
+    contract::Error as ContractError,
     primitives::{
         keccak256,
         Address,
@@ -38,6 +39,7 @@ use alloy::{
 };
 use anyhow::{
     anyhow,
+    bail,
     Result,
 };
 pub use libid_contracts::circuits::Circuit;
@@ -51,6 +53,7 @@ use libid_contracts::{
 use crate::{
     config::Contracts,
     platforms::Platform,
+    rpc::Reverted,
 };
 
 /// The `libid-circuits` release the embedded verifiers came from, read
@@ -122,22 +125,35 @@ impl Verifiers<'_> {
     /// have code.
     pub async fn wired(&self, platform: &Platform) -> Result<Wired> {
         let proxy = self.contracts.address(platform.contracts_key)?;
-        let address = PlatformVerifierBase::new(proxy, self.provider)
+        let address = self
+            .honk_verifier(proxy)
+            .await
+            .map_err(|e| anyhow!("{}.honkVerifier read failed: {e}", platform.label))?;
+        Ok(Wired {
+            address,
+            vendored: self.is_vendored(platform.circuit(), address).await?,
+        })
+    }
+
+    /// `honkVerifier()` of the Platform Verifier at `proxy`.
+    async fn honk_verifier(&self, proxy: Address) -> Result<Address, ContractError> {
+        PlatformVerifierBase::new(proxy, self.provider)
             .honkVerifier()
             .call()
             .await
-            .map_err(|e| anyhow!("{}.honkVerifier read failed: {e}", platform.label))?;
-        let vendored = platform.circuit().runtime_codehash(self.artifacts)?;
-        Ok(Wired {
-            address,
-            vendored: self.code_hash(address).await? == Some(vendored),
-        })
+    }
+
+    /// Whether the code at `address` is `circuit`'s vendored verifier.
+    async fn is_vendored(&self, circuit: Circuit, address: Address) -> Result<bool> {
+        let vendored = circuit.runtime_codehash(self.artifacts)?;
+        Ok(self.code_hash(address).await? == Some(vendored))
     }
 
     /// Where `circuit`'s verifier is: one a Platform Verifier of the circuit
     /// already uses with the vendored code, else [`factory_name`]'s address.
-    /// A Platform Verifier whose verifier cannot be read offers none; the
-    /// read that converges it reports the failure.
+    /// A Platform Verifier that does not answer `honkVerifier()` offers none:
+    /// the upgrade of its implementation comes later in the run. A read that
+    /// failed on the way is an error, never "none".
     pub async fn site(&self, circuit: Circuit) -> Result<Site> {
         for platform in self
             .contracts
@@ -149,14 +165,25 @@ impl Verifiers<'_> {
             if self.code_hash(proxy).await?.is_none() {
                 continue;
             }
-            match self.wired(platform).await {
-                Ok(wired) if wired.vendored => return Ok(Site::InUse(wired.address)),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(
-                    platform = platform.label,
-                    %error,
-                    "skipped while locating the circuit verifier"
-                ),
+            match self.honk_verifier(proxy).await {
+                Ok(address) => {
+                    if self.is_vendored(circuit, address).await? {
+                        return Ok(Site::InUse(address));
+                    }
+                }
+                Err(error)
+                    if error.reverted()
+                        || matches!(error, ContractError::ZeroData(..)) =>
+                {
+                    tracing::warn!(
+                        platform = platform.label,
+                        %error,
+                        "skipped while locating the circuit verifier"
+                    );
+                }
+                Err(error) => {
+                    bail!("{}.honkVerifier read failed: {error}", platform.label)
+                }
             }
         }
         let name = factory_name(circuit)?;

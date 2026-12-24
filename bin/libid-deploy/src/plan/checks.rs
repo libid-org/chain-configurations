@@ -386,32 +386,79 @@ impl From<VerifierJwtRoots> for Item {
     }
 }
 
-/// Whether the root list holds fresh keys; it holds nothing until a keeper
-/// has landed a rotation.
+/// How long a root list's keys are trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootsTrust {
+    /// No keeper has landed a rotation.
+    Empty,
+    /// The keys' lifetime is over.
+    Lapsed,
+    /// The keys are trusted for this many seconds more.
+    Left(u64),
+}
+
+impl RootsTrust {
+    /// The trust at `now` in keys read at `observed_at`, zero for none, and
+    /// trusted for `lifetime` seconds, all as the chain counts them.
+    pub(crate) fn at(now: u64, observed_at: U256, lifetime: U256) -> Self {
+        if observed_at.is_zero() {
+            return Self::Empty;
+        }
+        let left = observed_at
+            .saturating_add(lifetime)
+            .saturating_sub(U256::from(now));
+        match left.saturating_to() {
+            0 => Self::Lapsed,
+            left => Self::Left(left),
+        }
+    }
+}
+
+/// Whether the root list wants a rotation, and what its keys are worth
+/// until a keeper lands one.
 pub(crate) struct RootsRotation {
     /// The root list.
     pub(crate) list: &'static JwtRootsList,
-    /// `needsRotation()`.
-    pub(crate) needed: Answer<bool>,
+    /// `needsRotation()`, and how long the keys are trusted.
+    pub(crate) read: Answer<(bool, RootsTrust)>,
 }
 
 impl From<RootsRotation> for Item {
     fn from(check: RootsRotation) -> Self {
         let component = format!("{}.rotation", check.list.contracts_key);
-        match check.needed {
-            Ok(true) => Item::new(
-                component,
-                Status::Warn,
-                "the trust list wants a rotation — every binding of its platform \
-                 reverts UntrustedModulus until a keeper lands one. Not apply's job",
+        let state = match check.read {
+            Ok((false, _)) => {
+                return Item::new(component, Status::Ok, "trusted and fresh")
+            }
+            Ok((true, RootsTrust::Left(seconds))) => {
+                return Item::new(
+                    component,
+                    Status::Warn,
+                    format!(
+                        "wants a rotation: its keys are trusted for {} h more. A keeper \
+                         lands one, not apply",
+                        seconds / 3_600
+                    ),
+                )
+            }
+            Ok((true, RootsTrust::Empty)) => "the trust list is empty",
+            Ok((true, RootsTrust::Lapsed)) => "the trust list's keys have lapsed",
+            Err(e) => {
+                return Item::new(
+                    component,
+                    Status::Warn,
+                    format!("rotation read failed: {e}"),
+                )
+            }
+        };
+        Item::new(
+            component,
+            Status::Warn,
+            format!(
+                "{state} — every binding of its platform reverts UntrustedModulus until \
+                 a keeper lands a rotation. Not apply's job"
             ),
-            Ok(false) => Item::new(component, Status::Ok, "trusted and fresh"),
-            Err(e) => Item::new(
-                component,
-                Status::Warn,
-                format!("needsRotation read failed: {e}"),
-            ),
-        }
+        )
     }
 }
 
@@ -526,7 +573,11 @@ impl From<TrustRoots> for Item {
                      apply sends setTrustRoots"
                 ),
             ),
-            _ => Item::new(component, Status::Warn, "trust-root read failed"),
+            (Err(e), _) | (_, Err(e)) => Item::new(
+                component,
+                Status::Warn,
+                format!("trust-root read failed: {e}"),
+            ),
         }
     }
 }
@@ -837,7 +888,7 @@ mod tests {
     fn a_root_list_line_names_its_own_list() {
         let rotation = Item::from(RootsRotation {
             list: &TELEGRAM_JWT_ROOTS,
-            needed: Ok(true),
+            read: Ok((true, RootsTrust::Empty)),
         });
         assert_eq!(rotation.component, "telegram_jwt_roots.rotation");
         assert_eq!(rotation.status, Status::Warn);
@@ -883,6 +934,42 @@ mod tests {
             pinned: Ok(B256::repeat_byte(0xaa)),
         });
         assert_eq!(item.status, Status::Warn);
+        assert!(
+            item.detail.contains("X.honkVerifier read failed"),
+            "{}",
+            item.detail
+        );
+    }
+
+    /// A root list that wants a rotation says whether its keys are trusted
+    /// still: bindings revert only once it is empty or its keys have lapsed.
+    #[test]
+    fn a_wanted_rotation_says_whether_the_keys_are_trusted() {
+        const READ_AT: u64 = 1_700_000_000;
+        const LIFETIME: u64 = 30 * 24 * 3_600;
+        let line = |now, read_at| {
+            let trust = RootsTrust::at(now, U256::from(read_at), U256::from(LIFETIME));
+            Item::from(RootsRotation {
+                list: &TELEGRAM_JWT_ROOTS,
+                read: Ok((true, trust)),
+            })
+        };
+        let due = line(READ_AT + LIFETIME - 5 * 24 * 3_600, READ_AT);
+        assert_eq!(due.status, Status::Warn);
+        assert!(
+            due.detail.contains("trusted for 120 h more"),
+            "{}",
+            due.detail
+        );
+        assert!(!due.detail.contains("reverts"), "{}", due.detail);
+        for (item, state) in [
+            (line(READ_AT, 0), "empty"),
+            (line(READ_AT + LIFETIME, READ_AT), "lapsed"),
+        ] {
+            assert_eq!(item.status, Status::Warn);
+            assert!(item.detail.contains(state), "{}", item.detail);
+            assert!(item.detail.contains("reverts"), "{}", item.detail);
+        }
     }
 
     /// Without a Proof Verifier the registration is part of the deploy.

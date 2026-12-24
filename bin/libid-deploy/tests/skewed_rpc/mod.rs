@@ -16,7 +16,10 @@ use std::{
 
 use alloy::{
     eips::BlockId,
-    primitives::U64,
+    primitives::{
+        Selector,
+        U64,
+    },
     providers::{
         DynProvider,
         Provider,
@@ -30,7 +33,10 @@ use alloy::{
             ResponsePayload,
             RpcError,
         },
-        types::FeeHistory,
+        types::{
+            FeeHistory,
+            TransactionRequest,
+        },
     },
 };
 use http_body_util::{
@@ -92,6 +98,9 @@ pub enum Skew {
     /// upstream, with a JSON-RPC error whose message names the path and
     /// query it was sent to and whose data holds the whole URL.
     Refuse(StatusCode),
+    /// Every `eth_call` of the function with this selector answers an error
+    /// of the backend's own, which says nothing about the contract.
+    CallUnavailable(Selector),
 }
 
 /// The endpoint, serving until it is dropped.
@@ -177,6 +186,18 @@ struct Call {
 }
 
 impl Call {
+    /// Whether the transaction at `params[0]` calls the function `selector`.
+    fn calls(&self, selector: Selector) -> bool {
+        self.params
+            .first()
+            .map(|tx| {
+                serde_json::from_str::<TransactionRequest>(tx.get())
+                    .expect("a transaction request")
+            })
+            .and_then(|tx| tx.input.into_input())
+            .is_some_and(|input| input.starts_with(selector.as_slice()))
+    }
+
     /// The block this read names at `params[at]`: `None` for `latest` or
     /// none given.
     fn named_block(&self, at: usize) -> Option<BlockId> {
@@ -232,6 +253,19 @@ impl Upstream {
                     );
                 }
                 _ => {}
+            }
+        }
+        if let Skew::CallUnavailable(selector) = self.skew {
+            if call.method == "eth_call" && call.calls(selector) {
+                let failure = ErrorPayload {
+                    code: -32000,
+                    message: "backend unavailable".into(),
+                    data: None,
+                };
+                return (
+                    StatusCode::OK,
+                    reply(call.id, ResponsePayload::Failure(failure)),
+                );
             }
         }
         let params = to_raw_value(&call.params).expect("params serialize");

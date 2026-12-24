@@ -1508,6 +1508,36 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
         );
     }
 
+    // While the endpoint cannot say which verifier is in use, neither run
+    // takes it for none.
+    let unavailable = SkewedRpc::start(
+        anvil.endpoint_url(),
+        Skew::CallUnavailable(PlatformVerifierBase::honkVerifierCall::SELECTOR.into()),
+    )
+    .await;
+    let rpc = override_rpc(&cfg, unavailable.endpoint());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+        .await
+        .expect("apply connects")
+        .run(&path)
+        .await
+        .expect_err("apply cannot read the verifier in use");
+    let plan = Plan::build(&cfg, &rpc)
+        .await
+        .expect_err("plan cannot read the verifier in use");
+    for error in [apply, plan] {
+        let text = format!("{error:#}");
+        assert!(text.contains("honkVerifier read failed"), "{text}");
+        assert!(text.contains("backend unavailable"), "{text}");
+    }
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
+
     let kept = apply_with(&path, apply::Options::default()).await;
     assert!(kept.deployed.is_empty(), "{:?}", kept.deployed);
     assert!(kept.configured.is_empty(), "{:?}", kept.configured);
@@ -2099,6 +2129,32 @@ async fn a_transport_error_names_the_endpoint_by_its_origin() {
         let text = format!("{error:#} {error:?}");
         assert!(text.contains(&origin), "{text}");
         assert!(!text.contains("MARKER"), "{text}");
+    }
+}
+
+/// An endpoint that takes the connection and never answers ends plan and
+/// apply with an error. The clock is paused, so the deadline passes at once.
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_that_never_answers_ends_the_run() {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin = format!("http://{}", silent.local_addr().expect("addr"));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &origin);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let rpc = file_rpc(&cfg);
+
+    let plan = Plan::build(&cfg, &rpc)
+        .await
+        .expect_err("nothing answers at the endpoint");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+        .await
+        .err()
+        .expect("nothing answers at the endpoint");
+    for error in [plan, apply] {
+        let text = format!("{error:#}");
+        assert!(text.contains("no answer within 60s"), "{text}");
+        assert!(text.contains(&origin), "{text}");
     }
 }
 
