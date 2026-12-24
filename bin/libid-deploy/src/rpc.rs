@@ -18,9 +18,11 @@ use std::{
         Context as TaskContext,
         Poll,
     },
+    time::Duration,
 };
 
 use alloy::{
+    contract::Error as ContractError,
     providers::Provider,
     rpc::{
         client::{
@@ -282,10 +284,29 @@ impl fmt::Debug for RpcEndpoint {
     }
 }
 
+/// Whether a contract call failed because the contract reverted, rather than on
+/// its way to the contract.
+pub(crate) trait Reverted {
+    /// The node ran the call, and it reverted.
+    fn reverted(&self) -> bool;
+}
+
+impl Reverted for ContractError {
+    fn reverted(&self) -> bool {
+        matches!(self, Self::TransportError(e)
+            if e.as_error_resp()
+                .is_some_and(|r| r.message.to_lowercase().contains("revert")))
+    }
+}
+
+/// How long one call may take: an endpoint that keeps the connection open and
+/// never answers would otherwise hold a run until its job is stopped.
+const CALL_DEADLINE: Duration = Duration::from_secs(60);
+
 /// The HTTP transport to one endpoint, whose errors name the endpoint by
-/// its origin. reqwest writes the whole URL into an error, and the
-/// provider's retry layer copies an error's text into its own, so the
-/// mapping sits under every layer.
+/// its origin, and whose calls end at [`CALL_DEADLINE`]. reqwest writes the
+/// whole URL into an error, and the provider's retry layer copies an error's
+/// text into its own, so the mapping sits under every layer.
 #[derive(Clone)]
 pub struct EndpointTransport {
     http: Http<reqwest::Client>,
@@ -410,7 +431,13 @@ impl Service<RequestPacket> for EndpointTransport {
         let sent = self.http.call(request);
         let transport = self.clone();
         Box::pin(async move {
-            sent.await
+            tokio::time::timeout(CALL_DEADLINE, sent)
+                .await
+                .map_err(|_| {
+                    TransportErrorKind::custom_str(&format!(
+                        "no answer within {CALL_DEADLINE:?}"
+                    ))
+                })?
                 .map(|packet| transport.packet_by_origin(packet))
                 .map_err(|error| transport.by_origin(error))
         })
