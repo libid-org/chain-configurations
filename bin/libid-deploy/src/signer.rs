@@ -10,6 +10,8 @@
 //! length is a mangled private key rejected here by name rather than
 //! shipped to AWS as a bogus key id.
 
+use std::time::Duration;
+
 use alloy::{
     hex,
     network::EthereumWallet,
@@ -29,6 +31,11 @@ use anyhow::{
     bail,
     Result,
 };
+use aws_config::timeout::TimeoutConfig;
+
+/// How long one request to KMS may take, and one operation with its retries.
+const KMS_ATTEMPT_DEADLINE: Duration = Duration::from_secs(15);
+const KMS_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Where the deployer's signing key lives.
 #[derive(Debug, Clone)]
@@ -98,8 +105,14 @@ impl SignerSource {
             Self::Kms(key_id) => {
                 // `defaults()` requires an explicit behaviour version so an
                 // SDK upgrade cannot silently change retry/timeout semantics
-                // underneath a deploy.
+                // underneath a deploy. Its own timeouts end at the connect.
                 let cfg = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                    .timeout_config(
+                        TimeoutConfig::builder()
+                            .operation_attempt_timeout(KMS_ATTEMPT_DEADLINE)
+                            .operation_timeout(KMS_DEADLINE)
+                            .build(),
+                    )
                     .load()
                     .await;
                 let client = aws_sdk_kms::Client::new(&cfg);
