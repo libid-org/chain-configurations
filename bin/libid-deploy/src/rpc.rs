@@ -301,6 +301,7 @@ impl Reverted for ContractError {
 
 /// How long one call may take: an endpoint that keeps the connection open and
 /// never answers would otherwise hold a run until its job is stopped.
+#[expect(dead_code)]
 const CALL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The HTTP transport to one endpoint, whose errors name the endpoint by
@@ -431,13 +432,7 @@ impl Service<RequestPacket> for EndpointTransport {
         let sent = self.http.call(request);
         let transport = self.clone();
         Box::pin(async move {
-            tokio::time::timeout(CALL_DEADLINE, sent)
-                .await
-                .map_err(|_| {
-                    TransportErrorKind::custom_str(&format!(
-                        "no answer within {CALL_DEADLINE:?}"
-                    ))
-                })?
+            sent.await
                 .map(|packet| transport.packet_by_origin(packet))
                 .map_err(|error| transport.by_origin(error))
         })
