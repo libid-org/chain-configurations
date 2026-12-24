@@ -2,3 +2,21 @@
 resolver = "3"
 members = ["bin/libid-deploy"]
 
+[workspace.lints.clippy]
+absolute_paths = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+fn_params_excessive_bools = "deny"
+ignore_without_reason = "deny"
+implicit_clone = "deny"
+match_wild_err_arm = "deny"
+redundant_clone = "deny"
+todo = "deny"
+unimplemented = "deny"
+wildcard_imports = "deny"
+
+[workspace.lints.rust]
+redundant_imports = "deny"
+unsafe_code = "forbid"
+unused_qualifications = "deny"
