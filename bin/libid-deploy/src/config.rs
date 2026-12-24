@@ -59,6 +59,7 @@ use crate::{
         JwtRootsList,
         Platform,
     },
+    rpc::parse_rpc_url,
     safes::{
         OwnerSet,
         Safe,
@@ -611,7 +612,7 @@ impl NetworkConfig {
             bail!("network.chain_id must be nonzero");
         }
         if let Some(url) = self.network.rpc_url() {
-            crate::rpc::parse_rpc_url(url, "network.rpc_url")?;
+            parse_rpc_url(url, "network.rpc_url")?;
         }
         if self.network.max_fee_per_gas == 0 {
             bail!("network.max_fee_per_gas is 0, and apply would refuse every send");

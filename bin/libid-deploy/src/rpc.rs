@@ -422,10 +422,10 @@ mod tests {
     use alloy::rpc::json_rpc::Id;
 
     use super::*;
+    use crate::config::tests::canonical_toml;
 
     fn config(rpc_url: &str) -> NetworkConfig {
-        let text = crate::config::tests::canonical_toml()
-            .replace("http://localhost:8545", rpc_url);
+        let text = canonical_toml().replace("http://localhost:8545", rpc_url);
         toml::from_str(&text).expect("canonical config parses")
     }
 
