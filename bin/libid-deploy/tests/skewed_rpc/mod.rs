@@ -44,6 +44,7 @@ use hyper::{
     },
     server::conn::http1,
     service::service_fn,
+    Response as HttpResponse,
     StatusCode,
 };
 use hyper_util::rt::TokioIo;
@@ -131,7 +132,7 @@ impl SkewedRpc {
                                 .expect("request body")
                                 .to_bytes();
                             let (status, answer) = upstream.answer(&body, &asked).await;
-                            let response = hyper::Response::builder()
+                            let response = HttpResponse::builder()
                                 .status(status)
                                 .header("content-type", "application/json")
                                 .body(Full::new(answer))
