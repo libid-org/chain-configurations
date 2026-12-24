@@ -358,8 +358,6 @@ impl Summary {
 /// whatever answers.
 pub struct Applier<'a> {
     provider: DynProvider,
-    /// The newest block a receipt of this run named, as `provider` holds it.
-    landed: Landed,
     artifacts: Artifacts,
     cfg: &'a NetworkConfig,
     /// The deployer's canonical factory.
@@ -397,14 +395,13 @@ impl<'a> Applier<'a> {
         // block, retried while the backend lacks it: a load-balanced endpoint
         // can answer `latest` from a backend one block behind. A send is never retried:
         // the node may have taken the one whose answer is lost.
-        let landed = Landed::default();
         let client = rpc.client(
             ClientBuilder::default()
                 .layer(FeeCap::new(
                     cfg.network.name.clone(),
                     cfg.network.max_fee_per_gas,
                 ))
-                .layer(landed.clone())
+                .layer(Landed::default())
                 .layer(SendOnce::around(Landed::retry())),
         );
         let provider = ProviderBuilder::new()
@@ -429,7 +426,6 @@ impl<'a> Applier<'a> {
         let factory = cfg.accounts.factory_genesis()?.address(&artifacts)?;
         Ok(Self {
             provider,
-            landed,
             artifacts,
             cfg,
             factory,
