@@ -480,8 +480,11 @@ receipt and reads the balance again; a balance still below the target
 after the top-up is logged, not refused, since the address may spend in
 the same block. When the endpoint loses the answer to a send, the run
 ends with an error and the next run reads the balance anew: no
-transaction is sent a second time. The top-ups run last, after the
-Safes, so a run that fails earlier sends none.
+transaction is sent a second time. The balance and the deployer's nonce
+are read at one block, so of two runs that both find the balance too low
+only one can pay: the chain refuses the other's nonce, and that run ends
+with an error. The top-ups run last, after the Safes, so a run that
+fails earlier sends none.
 
 `--fund` runs a full apply: run `plan` first and fund only when it shows
 nothing but `funding.*` lines.
