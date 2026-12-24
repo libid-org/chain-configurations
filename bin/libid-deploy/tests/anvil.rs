@@ -3332,22 +3332,26 @@ async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
 /// `latest` state and estimates are one block behind the head: every read
 /// and estimate after a receipt goes to the newest receipt's block, so
 /// apply sees what each transaction left, a proxy's implementation before
-/// the factory deploy that points at it included, and converges.
+/// the factory deploy that points at it included, and converges. Its top-up
+/// is signed at the newest receipt's block, not at the older head.
 #[tokio::test]
 async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind() {
     let anvil = spawn_anvil();
     let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), behind.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
     let deployed = apply_with(
         &path,
         apply::Options {
             confirm_fresh_deploy: true,
+            fund: true,
             ..Default::default()
         },
     )
     .await;
     assert!(!deployed.deployed.is_empty(), "nothing deployed");
+    assert_eq!(deployed.funded.len(), 1, "{:?}", deployed.funded);
 
     // Straight to anvil, a second apply finds nothing to deploy or wire.
     write_network_file(dir.path(), &anvil.endpoint());
@@ -3613,6 +3617,54 @@ async fn a_top_up_whose_answer_is_lost_is_sent_once() {
         provider.get_transaction_count(deployer).await.unwrap(),
         nonce + 1
     );
+}
+
+/// A second run whose endpoint has not seen the block that mined the first
+/// run's top-up reads the balance and the nonce at one block: it signs the
+/// same nonce, which the chain refuses, and the wallet is paid once.
+#[tokio::test]
+async fn a_top_up_reads_its_balance_and_its_nonce_at_one_block() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let fund = || apply::Options {
+        confirm_fresh_deploy: true,
+        fund: true,
+        ..Default::default()
+    };
+    let first = apply_with(&path, fund()).await;
+    assert_eq!(first.funded.len(), 1, "{:?}", first.funded);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+
+    let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let second = Applier::connect(
+        &cfg,
+        &override_rpc(&cfg, behind.endpoint()),
+        &signer,
+        fund(),
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await;
+    assert_eq!(
+        provider
+            .get_balance(E2E_WALLET.parse().unwrap())
+            .await
+            .unwrap(),
+        U256::from(TOP_UP_TO_WEI)
+    );
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
+    let err = second.expect_err("the nonce is used").to_string();
+    assert!(err.contains("funding.e2e top-up send failed"), "{err}");
 }
 
 /// A wallet at or above its target gets nothing from `apply --fund`.
