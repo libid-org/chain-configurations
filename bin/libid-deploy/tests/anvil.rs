@@ -24,6 +24,7 @@ use std::{
         PathBuf,
     },
     process::Command,
+    time::Duration,
 };
 
 use alloy::{
@@ -131,6 +132,7 @@ use skewed_rpc::{
     Skew,
     SkewedRpc,
 };
+use tokio::time::timeout;
 
 // The canonical anvil account #0 key. Public test material, not a secret.
 const ANVIL_KEY: &str =
@@ -2143,12 +2145,16 @@ async fn an_endpoint_that_never_answers_ends_the_run() {
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let rpc = file_rpc(&cfg);
 
-    let plan = Plan::build(&cfg, &rpc)
+    let limit = Duration::from_secs(600);
+    let plan = timeout(limit, Plan::build(&cfg, &rpc))
         .await
+        .expect("plan ends")
         .expect_err("nothing answers at the endpoint");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+    let options = apply::Options::default();
+    let apply = timeout(limit, Applier::connect(&cfg, &rpc, &signer, options))
         .await
+        .expect("apply ends")
         .err()
         .expect("nothing answers at the endpoint");
     for error in [plan, apply] {
