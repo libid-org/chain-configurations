@@ -11,6 +11,7 @@
 //! shipped to AWS as a bogus key id.
 
 use alloy::{
+    hex,
     network::EthereumWallet,
     primitives::{
         Address,
@@ -80,7 +81,7 @@ impl SignerSource {
         match self {
             Self::PrivateKey(hex_key) => {
                 let raw = hex_key.strip_prefix("0x").unwrap_or(hex_key);
-                let bytes = alloy::hex::decode(raw)
+                let bytes = hex::decode(raw)
                     .map_err(|e| anyhow!("failed to decode signing key: {e}"))?;
                 if bytes.len() != 32 {
                     bail!("signing key must be 32 bytes, got {}", bytes.len());

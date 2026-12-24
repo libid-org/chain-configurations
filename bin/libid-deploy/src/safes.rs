@@ -432,8 +432,6 @@ pub fn render_address_table<'a>(
 
 #[cfg(test)]
 mod tests {
-    use alloy::sol_types::SolCall;
-
     use super::*;
 
     const A: Address = Address::repeat_byte(0xaa);
