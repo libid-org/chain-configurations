@@ -3598,6 +3598,8 @@ async fn a_top_up_whose_answer_is_lost_is_sent_once() {
     .expect("apply connects")
     .run(&path)
     .await;
+    // The node mines a send only after it has answered it.
+    provider.anvil_mine(Some(1), None).await.expect("mine");
     assert_eq!(provider.get_balance(wallet).await.unwrap(), target);
     assert_eq!(
         provider.get_transaction_count(deployer).await.unwrap(),
