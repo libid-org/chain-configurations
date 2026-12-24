@@ -3341,6 +3341,11 @@ async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind()
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), behind.endpoint());
     declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    provider
+        .anvil_set_balance(E2E_WALLET.parse().unwrap(), U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
     let deployed = apply_with(
         &path,
         apply::Options {
@@ -3628,6 +3633,11 @@ async fn a_top_up_reads_its_balance_and_its_nonce_at_one_block() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), &anvil.endpoint());
     declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    provider
+        .anvil_set_balance(E2E_WALLET.parse().unwrap(), U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
     let fund = || apply::Options {
         confirm_fresh_deploy: true,
         fund: true,
@@ -3635,7 +3645,6 @@ async fn a_top_up_reads_its_balance_and_its_nonce_at_one_block() {
     };
     let first = apply_with(&path, fund()).await;
     assert_eq!(first.funded.len(), 1, "{:?}", first.funded);
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
 
