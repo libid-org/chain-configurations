@@ -93,6 +93,9 @@ pub enum Skew {
     /// upstream, with a JSON-RPC error whose message names the path and
     /// query it was sent to and whose data holds the whole URL.
     Refuse(StatusCode),
+    /// The first signed transaction reaches the node, and the endpoint
+    /// answers it `503`: the sender never learns that it was taken.
+    SendUnanswered,
 }
 
 /// The endpoint, serving until it is dropped.
@@ -109,7 +112,7 @@ impl SkewedRpc {
         let upstream = Upstream {
             node: ProviderBuilder::new().connect_http(upstream).erased(),
             skew,
-            unseen: Arc::new(AtomicU32::new(0)),
+            skewed: Arc::new(AtomicU32::new(0)),
             origin: endpoint.clone(),
         };
         let server = tokio::spawn(async move {
@@ -192,8 +195,9 @@ impl Call {
 struct Upstream {
     node: DynProvider,
     skew: Skew,
-    /// Reads at a named block answered `header not found` so far.
-    unseen: Arc<AtomicU32>,
+    /// Requests [`Skew::UnseenBlock`] or [`Skew::SendUnanswered`] skewed so
+    /// far.
+    skewed: Arc<AtomicU32>,
     /// `http://127.0.0.1:<port>`, the endpoint's own origin.
     origin: String,
 }
@@ -219,7 +223,7 @@ impl Upstream {
         if let Some((_, at)) = READS.iter().find(|(method, _)| *method == call.method) {
             match (self.skew, call.named_block(*at)) {
                 (Skew::LatestBehind, None) => self.lag(&mut call.params, *at).await,
-                (Skew::UnseenBlock(reads), Some(_)) if self.unseen(reads) => {
+                (Skew::UnseenBlock(reads), Some(_)) if self.among_first(reads) => {
                     return (
                         StatusCode::OK,
                         reply(
@@ -245,15 +249,21 @@ impl Upstream {
             Err(RpcError::ErrorResp(error)) => ResponsePayload::Failure(error),
             Err(e) => panic!("upstream {}: {e}", call.method),
         };
+        if matches!(self.skew, Skew::SendUnanswered)
+            && call.method == "eth_sendRawTransaction"
+            && self.among_first(1)
+        {
+            return (StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
+        }
         (StatusCode::OK, reply(call.id, payload))
     }
 
-    /// Whether this read at a named block is one of the first `reads`,
-    /// which [`Skew::UnseenBlock`] answers `header not found`.
-    fn unseen(&self, reads: u32) -> bool {
-        self.unseen
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |answered| {
-                (answered < reads).then(|| answered + 1)
+    /// Whether this request is one of the first `count` that the skew
+    /// applies to.
+    fn among_first(&self, count: u32) -> bool {
+        self.skewed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |skewed| {
+                (skewed < count).then(|| skewed + 1)
             })
             .is_ok()
     }
