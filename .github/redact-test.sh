@@ -38,6 +38,15 @@ check "NUL bytes" 1 "$(tr -cd '\000' < "$work/out" | wc -c | tr -d ' ')"
 check "newlines in and out" "$(input | wc -l | tr -d ' ')" "$(wc -l < "$work/out" | tr -d ' ')"
 check "last line, with no newline" "last line no newline <RPC_URL>" "$(tail -n 1 "$work/out")"
 
+# A key in the host name, as a client prints the host alone. A name that is no key stays.
+host_key() { # host_key <host as the client prints it>
+  RPC_URL='https://AbCdEf0123456789xyz.ethereum-sepolia-rpc.example.com:443/v2' redact <<< "dns error, host $1"
+}
+check "key in the host" "dns error, host <RPC_URL>.ethereum-sepolia-rpc.example.com" \
+  "$(host_key AbCdEf0123456789xyz.ethereum-sepolia-rpc.example.com)"
+check "key in the host, in small letters" "dns error, host <RPC_URL>.ethereum-sepolia-rpc.example.com" \
+  "$(host_key abcdef0123456789xyz.ethereum-sepolia-rpc.example.com)"
+
 ( set -euo pipefail; { echo "err $RPC_URL"; exit 1; } | redact > /dev/null )
 check "pipeline exit when the command fails" 1 "$?"
 
