@@ -56,8 +56,8 @@ impl Applier<'_> {
             .await
             .map_err(|e| anyhow!("latest block read failed: {e}"))?
             .context("the chain has no latest block")?;
-        let landed = self.landed.block().unwrap_or_default();
-        Ok(BlockId::number(head.header.number.max(landed.min(0))))
+        tracing::debug!(landed = ?self.landed.block());
+        Ok(BlockId::number(head.header.number))
     }
 
     /// Send `top_up`'s amount from the deployer, once and with its nonce at
