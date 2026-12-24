@@ -10,9 +10,11 @@
 //! records against the config to surface drift. A declared referral
 //! splitter follows the escrow it pays through ([`crate::splitter`]), the
 //! declared Safes come next ([`crate::safes`]), and the top-ups
-//! close the plan ([`crate::funding`]).
+//! close the plan ([`crate::funding`]). Its first line says whether the
+//! chain's EVM runs what the contracts are compiled to (`evm`).
 
 mod checks;
+mod evm;
 mod funding;
 mod safes;
 mod splitter;
@@ -214,6 +216,7 @@ impl Plan {
                 ),
             ));
         }
+        planner.evm().await;
         planner.stack().await?;
         planner.safes().await?;
         planner.entry_point().await?;

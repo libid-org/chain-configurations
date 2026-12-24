@@ -2134,6 +2134,50 @@ async fn a_json_rpc_error_names_the_endpoint_by_its_origin() {
     }
 }
 
+/// A chain whose rules lack an instruction or a precompile the contracts use
+/// is told so by name, before anything is deployed there.
+#[tokio::test]
+async fn the_plan_names_what_the_chains_evm_lacks() {
+    let new = ["MCOPY", "TSTORE and TLOAD"];
+    let old = ["PUSH0", "MODEXP", "BN254 pairing"];
+    let always = ["ecrecover", "SHA-256"];
+    for (hardfork, lacks, has) in [
+        ("cancun", vec![], [&new[..], &old, &always].concat()),
+        ("shanghai", new.to_vec(), [&old[..], &always].concat()),
+        ("homestead", [&new[..], &old].concat(), always.to_vec()),
+    ] {
+        let anvil = anvil_builder()
+            .args(["--hardfork", hardfork])
+            .try_spawn()
+            .expect("anvil spawns");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let line = plan
+            .items
+            .iter()
+            .find(|item| item.component == "network.evm")
+            .expect("the plan has the line");
+        let expected = if lacks.is_empty() {
+            Status::Ok
+        } else {
+            Status::Warn
+        };
+        assert_eq!(line.status, expected, "{hardfork}: {}", line.detail);
+        for feature in lacks {
+            assert!(line.detail.contains(feature), "{hardfork}: {}", line.detail);
+        }
+        for feature in has {
+            assert!(
+                !line.detail.contains(feature),
+                "{hardfork}: {}",
+                line.detail
+            );
+        }
+    }
+}
+
 /// The override changes where the calls go, not which chain the file
 /// describes: an anvil on another chain id is refused with the file's
 /// number, and nothing is sent.
