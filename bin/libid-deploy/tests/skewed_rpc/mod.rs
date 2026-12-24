@@ -77,7 +77,8 @@ const READS: [(&str, usize); 5] = [
 pub enum Skew {
     /// A state read at `latest` answers from the block before the head: the
     /// backend serving it has not seen the block that mined the transaction
-    /// just confirmed. A read at a named block is answered there.
+    /// just confirmed. The latest block it names is that block too. A read
+    /// at a named block is answered there.
     LatestBehind,
     /// `eth_estimateGas` answers half the gas the transaction needs, so it
     /// is mined and runs out of gas.
@@ -238,6 +239,12 @@ impl Upstream {
                 }
                 _ => {}
             }
+        }
+        if matches!(self.skew, Skew::LatestBehind)
+            && call.method == "eth_getBlockByNumber"
+            && call.named_block(0).is_none()
+        {
+            self.lag(&mut call.params, 0).await;
         }
         let params = to_raw_value(&call.params).expect("params serialize");
         let payload = match self
