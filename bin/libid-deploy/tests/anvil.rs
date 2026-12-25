@@ -3543,31 +3543,28 @@ async fn repoint_refuses_any_other_code() {
     let changed = network.refusal(escrow(own)).await;
     assert!(changed.contains("no published release"), "got: {changed}");
 
-    // The splitter's own code, paying from another registry.
-    let stack = Stack {
-        identity_registry: Address::repeat_byte(0x99),
-        ..network.cfg.contracts.stack().unwrap()
-    };
-    let code = network
-        .cfg
-        .splitter()
-        .unwrap()
-        .unwrap()
-        .implementation(&Artifacts::embedded(), &stack)
+    // The splitter's own code, built for another registry.
+    let own = *network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::ReferralSplitter)
         .unwrap();
-    let signer: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let wallet = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(signer))
-        .connect_http(network.anvil.endpoint_url());
-    let elsewhere = deploy_contract_from(&wallet, code, "splitter", None)
+    let registry = network.cfg.contracts.stack().unwrap().identity_registry;
+    let mut code = provider
+        .get_code_at(own.implementation)
         .await
-        .expect("deploys");
-    let foreign = network
-        .refusal(apply::Target {
-            component: apply::Upgrade::ReferralSplitter,
-            implementation: elsewhere,
-        })
-        .await;
+        .unwrap()
+        .to_vec();
+    let at = code
+        .windows(32)
+        .position(|word| word == registry.into_word().as_slice())
+        .expect("the constructor wrote the registry");
+    code[at + 12..at + 32].fill(0x99);
+    provider
+        .anvil_set_code(own.implementation, code.into())
+        .await
+        .unwrap();
+    let foreign = network.refusal(own).await;
     assert!(foreign.contains("no published release"), "got: {foreign}");
 }
 
