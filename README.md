@@ -612,8 +612,10 @@ implementation back and compares the proxy's settings with the block before;
 at a difference it stops. A proxy that runs its implementation already gets no
 transaction, so a run that broke off is started again as it was.
 
-It does not compare storage layouts: name an implementation that the proxy
-ran before, or one that an upgrade put there.
+It compares no storage layouts, and does not know which implementations the
+proxy ran: name only one that it ran before. `--dry-run` runs the same checks
+as the file's deployer, without a signer, prints what would be sent and ends
+there.
 
 `bin/libid-deploy/releases.toml` holds the hash of each release's code. A bump
 of `libid-contracts` adds that release to it: `cargo run --example releases`

@@ -135,9 +135,14 @@ enum Command {
         signer: Option<String>,
         /// Comma-separated `<component>=<address>`, in the order to send
         /// them: a component by its `apply --upgrade` name, and the address
-        /// of the implementation it is to run.
+        /// of the implementation it is to run. Name only code that the
+        /// proxy ran before: neither that nor the storage layout is checked.
         #[arg(long, value_delimiter = ',', required = true)]
         to: Vec<apply::Target>,
+        /// Run every check as the network file's deployer, print what would
+        /// be sent, and end there. Needs no signer.
+        #[arg(long, conflicts_with_all = ["signer", "yes"])]
+        dry_run: bool,
         /// Proceed without the interactive confirmation prompt.
         #[arg(long)]
         yes: bool,
@@ -269,10 +274,22 @@ async fn main() -> Result<()> {
             rpc,
             signer,
             to,
+            dry_run,
             yes,
         } => {
             let cfg = NetworkConfig::load(&network)?;
             let rpc = RpcEndpoint::resolve(&cfg, rpc.rpc_url.as_deref())?;
+            if dry_run {
+                let repoint = Applier::read_only(&cfg, &rpc).await?.repoint(&to).await?;
+                println!(
+                    "Repoint on {}, chain {} at {}, a dry run:",
+                    cfg.network.name,
+                    cfg.network.chain_id,
+                    rpc.describe()
+                );
+                print!("{}", repoint.render());
+                return Ok(());
+            }
             let spec = signer.unwrap_or_else(|| cfg.aws.kms_deployer.clone());
             let signer = SignerSource::from_spec(&spec)?;
             let repoint =

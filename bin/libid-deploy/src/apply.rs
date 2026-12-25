@@ -53,7 +53,10 @@ use std::{
 
 use alloy::{
     contract::RawCallBuilder,
-    network::TransactionBuilder,
+    network::{
+        EthereumWallet,
+        TransactionBuilder,
+    },
     primitives::{
         utils::Unit,
         Address,
@@ -393,12 +396,29 @@ impl<'a> Applier<'a> {
         opts: Options,
     ) -> Result<Self> {
         let (wallet, sender) = signer.build_wallet(None).await?;
+        tracing::info!(signer = %signer.describe(), "signing");
+        Self::over(cfg, rpc, Some(wallet), sender, opts).await
+    }
+
+    /// Reads as the declared deployer, and signs nothing: what it checks is
+    /// what a run signed by that key would send.
+    pub async fn read_only(cfg: &'a NetworkConfig, rpc: &RpcEndpoint) -> Result<Self> {
+        let sender = cfg.accounts.deployer_address()?;
+        Self::over(cfg, rpc, None, sender, Options::default()).await
+    }
+
+    async fn over(
+        cfg: &'a NetworkConfig,
+        rpc: &RpcEndpoint,
+        wallet: Option<EthereumWallet>,
+        sender: Address,
+        opts: Options,
+    ) -> Result<Self> {
         tracing::info!(
             %sender,
-            signer = %signer.describe(),
             rpc = %rpc.describe(),
             max_fee_per_gas = cfg.network.max_fee_per_gas,
-            "applying"
+            "connecting"
         );
         // No signed send goes out above the network's fee cap, whatever the
         // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
@@ -415,10 +435,11 @@ impl<'a> Applier<'a> {
                 .layer(landed.clone())
                 .layer(Landed::retry()),
         );
-        let provider = ProviderBuilder::new()
-            .wallet(wallet)
-            .connect_client(client)
-            .erased();
+        let builder = ProviderBuilder::new();
+        let provider = match wallet {
+            Some(wallet) => builder.wallet(wallet).connect_client(client).erased(),
+            None => builder.connect_client(client).erased(),
+        };
 
         let chain_id = provider.get_chain_id().await.map_err(|e| {
             anyhow!("failed to read the chain id from {}: {e}", rpc.describe())
