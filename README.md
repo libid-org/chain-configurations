@@ -603,18 +603,25 @@ cargo run -- repoint --network networks/eden-testnet.toml \
 
 Before the first transaction it checks every one, and refuses the whole run
 for one that fails: the file declares the component, its address is a proxy
-that the signer owns, and the code at the new address is that contract's from
-a published `libid-contracts` release from 0.19.0 on, byte for byte, built for
-that address and, for the splitter, for this network's registry and escrow. It
-then prints each proxy with its implementation, the new one and the releases
+that the signer owns, the code at the new address is that contract's from a
+published `libid-contracts` release from 0.19.0 on, byte for byte, built for
+that address and, for the splitter, for this network's registry and escrow, and
+the proxy takes the move in a simulated call. It then prints each proxy with its implementation, the new one and the releases
 that carry it, and asks for a `yes`. After each transaction it reads the
 implementation back and compares the proxy's settings with the block before;
-at a difference it stops. A proxy that runs its implementation already gets no
-transaction, so a run that broke off is started again as it was.
+at a difference, or a revert of a getter that every release has, it stops. A
+proxy that runs its implementation already gets no transaction, so a run that
+broke off is started again as it was.
+
+A run with nothing to send ends with exit code 3: right after an upgrade, an
+endpoint that lags still shows the old code, so check the proxy and run again.
+A transaction without a receipt after five minutes ends the run and may still
+land. Do one run at a time for a network: a proxy that moved since the checks
+stops the run, but two runs that send at once share the signer's nonces.
 
 It compares no storage layouts, and does not know which implementations the
 proxy ran: name only one that it ran before. `--dry-run` runs the same checks
-as the file's deployer, without a signer, prints what would be sent and ends
+as the file's owner, or its deployer where it declares none, without a signer, prints what would be sent and ends
 there.
 
 `bin/libid-deploy/releases.toml` holds the hash of each release's code. A bump

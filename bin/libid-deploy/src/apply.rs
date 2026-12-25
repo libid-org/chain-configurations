@@ -41,6 +41,7 @@ mod splitter;
 
 pub use repoint::{
     Repoint,
+    Repointed,
     Target,
 };
 
@@ -49,6 +50,7 @@ use std::{
     fmt,
     path::Path,
     str::FromStr,
+    time::Duration,
 };
 
 use alloy::{
@@ -117,6 +119,7 @@ use libid_contracts::{
     send_once,
     Artifacts,
 };
+use tokio::time::timeout;
 
 use crate::{
     circuits::{
@@ -386,6 +389,10 @@ pub struct Applier<'a> {
     circuits: BTreeMap<Circuit, Site>,
 }
 
+/// How long an upgrade waits for its receipt: a transaction that the node
+/// dropped, or another took the nonce of, never has one.
+const UPGRADE_DEADLINE: Duration = Duration::from_secs(300);
+
 impl<'a> Applier<'a> {
     /// Sign with `signer` against `rpc`, once it reports the chain id `cfg`
     /// declares.
@@ -400,10 +407,14 @@ impl<'a> Applier<'a> {
         Self::over(cfg, rpc, Some(wallet), sender, opts).await
     }
 
-    /// Reads as the declared deployer, and signs nothing: what it checks is
-    /// what a run signed by that key would send.
+    /// Reads as the declared owner, or as the deployer where the file declares
+    /// none, and signs nothing: what it checks is what a run signed by that
+    /// key would send.
     pub async fn read_only(cfg: &'a NetworkConfig, rpc: &RpcEndpoint) -> Result<Self> {
-        let sender = cfg.accounts.deployer_address()?;
+        let sender = match cfg.accounts.owner_address() {
+            Some(owner) => owner,
+            None => cfg.accounts.deployer_address()?,
+        };
         Self::over(cfg, rpc, None, sender, Options::default()).await
     }
 
@@ -1551,13 +1562,23 @@ impl<'a> Applier<'a> {
         implementation: Address,
     ) -> Result<TransactionReceipt> {
         let contract = component.contract();
-        let receipt = send_once!(
-            IUUPSUpgradeable::new(proxy, &self.provider)
-                .upgradeToAndCall(implementation, Bytes::new()),
-            format!("{contract}.upgradeToAndCall"),
-            &self.provider,
-            self.sender
-        )?;
+        let sent = async {
+            send_once!(
+                IUUPSUpgradeable::new(proxy, &self.provider)
+                    .upgradeToAndCall(implementation, Bytes::new()),
+                format!("{contract}.upgradeToAndCall"),
+                &self.provider,
+                self.sender
+            )
+        };
+        let receipt = timeout(UPGRADE_DEADLINE, sent).await.with_context(|| {
+            format!(
+                "{contract} at {proxy:#x}: no receipt of its upgradeToAndCall within \
+                 {UPGRADE_DEADLINE:?}. The transaction may still land: see what {:#x} \
+                 has pending before another run",
+                self.sender
+            )
+        })??;
         let found = self
             .provider
             .implementation_of(proxy, receipt.block())
