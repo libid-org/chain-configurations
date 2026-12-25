@@ -58,6 +58,7 @@ use anyhow::{
 };
 use percent_encoding::percent_decode_str;
 use serde_json::value::RawValue;
+use tokio::time::timeout;
 use tower::{
     Layer,
     Service,
@@ -431,7 +432,7 @@ impl Service<RequestPacket> for EndpointTransport {
         let sent = self.http.call(request);
         let transport = self.clone();
         Box::pin(async move {
-            tokio::time::timeout(CALL_DEADLINE, sent)
+            timeout(CALL_DEADLINE, sent)
                 .await
                 .map_err(|_| {
                     TransportErrorKind::custom_str(&format!(
