@@ -20,8 +20,9 @@ The model is DECLARATIVE:
    (DEPLOY — apply would put it at exactly the declared address). A wrong
    declared address never gets that far: it fails validation at load.
    The line `network.evm` is WARN when the chain lacks an instruction or a
-   precompile the contracts use, and names it: the code still deploys
-   there, and fails at the first call that needs it.
+   precompile the contracts use, or refuses one the size or the gas that a
+   proof needs, and names it: the code still deploys there, and fails at
+   the first call that needs it.
 4. `libid-deploy apply` deploys whatever the CHAIN lacks, re-sends the
    idempotent configuration, and performs explicitly requested upgrades.
    It **never rewrites the file** — after an apply the config is
@@ -127,7 +128,8 @@ beside the Platform Verifiers under one `foundry.toml`, and embeds the
 artifacts in the crate. This repository deploys them. The three `libid-*`
 pins in `bin/libid-deploy/Cargo.toml` are the one place every artifact
 moves from — the circuits release the Honk verifiers derive from included
-— and `Cargo.lock` is the only other file a bump touches.
+— and a bump touches two other files: `Cargo.lock`, and
+`bin/libid-deploy/releases.toml`, which gains the release's code hashes.
 
 The circuits release the embedded verifiers came from is read back out of
 the crate (`libid_contracts::circuits::version`) and becomes part of each
@@ -588,6 +590,44 @@ registry in the same run: `plan` shows `identity_registry.fee_call` as WARN
 until it does, and apply refuses the splitter without `--upgrade
 identity-registry`.
 
+### Pointing a proxy to code that already stands
+
+`apply --upgrade` deploys an implementation. `repoint` deploys nothing: it
+points each named proxy to an implementation that is on the chain, in one
+transaction each and in the order they are named.
+
+```sh
+cargo run -- repoint --network networks/eden-testnet.toml \
+  --to handle-escrow=0x<implementation>,x-platform-verifier=0x<implementation>
+```
+
+Before the first transaction it checks every one, and refuses the whole run
+for one that fails: the file declares the component, its address is a proxy
+that the signer owns, the code at the new address is that contract's from a
+published `libid-contracts` release from 0.19.0 on, byte for byte, built for
+that address and, for the splitter, for this network's registry and escrow, and
+the proxy takes the move in a simulated call. It then prints each proxy with its implementation, the new one and the releases
+that carry it, and asks for a `yes`. After each transaction it reads the
+implementation back and compares the proxy's settings with the block before;
+at a difference, or a revert of a getter that every release has, it stops. A
+proxy that runs its implementation already gets no transaction, so a run that
+broke off is started again as it was.
+
+A run with nothing to send ends with exit code 3: right after an upgrade, an
+endpoint that lags still shows the old code, so check the proxy and run again.
+A transaction without a receipt after five minutes ends the run and may still
+land. Do one run at a time for a network: a proxy that moved since the checks
+stops the run, but two runs that send at once share the signer's nonces.
+
+It compares no storage layouts, and does not know which implementations the
+proxy ran: name only one that it ran before. `--dry-run` runs the same checks
+as the file's owner, or its deployer where it declares none, without a signer, prints what would be sent and ends
+there.
+
+`bin/libid-deploy/releases.toml` holds the hash of each release's code. A bump
+of `libid-contracts` adds that release to it: `cargo run --example releases`
+writes it from the published crates.
+
 For anvil rehearsal the local dev config names anvil #0 as `deployer` and
 `owner` alike, so the local signer owns the factory from genesis and no
 handover happens. A rehearsal of a handover sets a different `owner`:
@@ -600,28 +640,30 @@ apply initiates it and, on anvil, completes it by impersonation.
 1. Inputs: `network` (choice), `mode` (`plan` default / `apply`), `upgrade`
    (comma list), `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
    each `[funding.<name>]` address on a funded chain), `source`
-   (`release` downloads the binary of the tag named in `release`; `branch`
-   builds with cargo), `release` (with `release`: the tag, such as
+   (`release` downloads the binary of the tag named in `release`; `branch`,
+   for a plan alone, builds with cargo), `release` (with `release`: the tag, such as
    `v0.23.0`), `contracts_ref` (with `branch`: a commit on libid-contracts main
    whose artifacts are built and vendored in the run, patched in for the
    crates.io crate).
 2. A `guard` job with no environment checks the inputs before any approval
-   or AWS credential. `source: branch` and `contracts_ref` run only on a
-   network whose `aws.kms_deployer` is `alias/libid-testnet-deployer`.
+   or AWS credential. `mode: apply` runs only from main and only a release,
+   on every network, the testnets too: `.github/may-apply.sh` refuses
+   `source: branch` and `contracts_ref`, here and once more in the `apply`
+   job. A plan takes both on a network whose `aws.kms_deployer` is
+   `alias/libid-testnet-deployer`; how a branch's apply is tried is in
+   [Trying a branch](#trying-a-branch).
    `source: release` needs a `release` tag that exists. The guard reads
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
-   other sha256, or a binary whose `--version` differs from the tag. On a
-   network whose `aws.kms_deployer` is any other key, the guard also
-   requires the tag's commit on main and runs `gh attestation verify` on the
-   asset, refusing it unless `release.yml` attested it from a commit on main
-   at the tag.
-   The guard also refuses `mode: apply` from any ref but main.
+   other sha256, or a binary whose `--version` differs from the tag. On
+   every network the guard also requires the tag's commit on main and runs
+   `gh attestation verify` on the asset, refusing it unless `release.yml`
+   attested it from a commit on main at the tag.
 3. A `plan` job, always, with no environment, no AWS role and no secret:
    it validates the file against the chain id its public `rpc_url` reports
    and runs `plan` through that endpoint, so a dispatch from any branch can
    plan any network. The plan renders into the step summary.
-4. With `mode: apply`, from main, an `apply` job in the network's
+4. With `mode: apply`, an `apply` job in the network's
    environment assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region
    parsed from the network file; the role trusts this workflow on main
    alone.
@@ -676,6 +718,30 @@ anvil through `--rpc-url`, so it cannot rot into something that only
 parses, and prove the flag moves nothing but the transport: the same
 addresses land, the file's chain id is enforced against the override, and
 an override that does not answer fails instead of falling back to the file.
+
+## Trying a branch
+
+No network gets a branch's contracts, a testnet included. On a local node an
+upgrade runs as it will on a network: the last release first, then the
+branch.
+
+```sh
+anvil --host 127.0.0.1 --port 8545 &
+# libid-deploy of the last release, with that tag's networks/local-dev.toml
+./libid-deploy apply --network local-dev.toml \
+  --rpc-url http://127.0.0.1:8545 --yes --confirm-fresh-deploy
+# the branch
+cargo run --release -- apply --network networks/local-dev.toml \
+  --rpc-url http://127.0.0.1:8545 --yes --upgrade notary-service
+```
+
+An unreleased libid-contracts commit goes in as the workflow's `plan` job
+puts it in: its artifacts vendored by that repository's scripts, then `cargo`
+with `patch.crates-io.libid-contracts.path`.
+
+Against a network's own state a fork answers what a run would change:
+`anvil --fork-url <rpc_url>`, then `plan --network <file> --rpc-url` on the
+fork. It takes no apply, which signs as `accounts.deployer` alone.
 
 ## Adding a network
 

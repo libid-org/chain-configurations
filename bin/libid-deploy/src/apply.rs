@@ -35,19 +35,30 @@
 
 mod entry_point;
 mod funding;
+mod repoint;
 mod safes;
 mod splitter;
+
+pub use repoint::{
+    Repoint,
+    Repointed,
+    Target,
+};
 
 use std::{
     collections::BTreeMap,
     fmt,
     path::Path,
     str::FromStr,
+    time::Duration,
 };
 
 use alloy::{
     contract::RawCallBuilder,
-    network::TransactionBuilder,
+    network::{
+        EthereumWallet,
+        TransactionBuilder,
+    },
     primitives::{
         utils::Unit,
         Address,
@@ -62,7 +73,10 @@ use alloy::{
     },
     rpc::{
         client::ClientBuilder,
-        types::TransactionRequest,
+        types::{
+            TransactionReceipt,
+            TransactionRequest,
+        },
     },
     sol_types::{
         SolCall,
@@ -105,6 +119,7 @@ use libid_contracts::{
     send_once,
     Artifacts,
 };
+use tokio::time::timeout;
 
 use crate::{
     circuits::{
@@ -172,7 +187,7 @@ pub enum Upgrade {
 
 impl Upgrade {
     /// The proxy's `[contracts]` key.
-    fn contracts_key(self) -> &'static str {
+    pub fn contracts_key(self) -> &'static str {
         match self {
             Self::NotaryService => "notary_service",
             Self::ProofVerifier => "ceremony_proof_verifier",
@@ -189,7 +204,7 @@ impl Upgrade {
     }
 
     /// The compiled contract whose implementation is redeployed.
-    fn contract(self) -> &'static str {
+    pub fn contract(self) -> &'static str {
         match self {
             Self::NotaryService => "NotaryService",
             Self::ProofVerifier => "CeremonyProofVerifier",
@@ -374,6 +389,10 @@ pub struct Applier<'a> {
     circuits: BTreeMap<Circuit, Site>,
 }
 
+/// How long an upgrade waits for its receipt: a transaction that the node
+/// dropped, or another took the nonce of, never has one.
+const UPGRADE_DEADLINE: Duration = Duration::from_secs(300);
+
 impl<'a> Applier<'a> {
     /// Sign with `signer` against `rpc`, once it reports the chain id `cfg`
     /// declares.
@@ -384,12 +403,33 @@ impl<'a> Applier<'a> {
         opts: Options,
     ) -> Result<Self> {
         let (wallet, sender) = signer.build_wallet(None).await?;
+        tracing::info!(signer = %signer.describe(), "signing");
+        Self::over(cfg, rpc, Some(wallet), sender, opts).await
+    }
+
+    /// Reads as the declared owner, or as the deployer where the file declares
+    /// none, and signs nothing: what it checks is what a run signed by that
+    /// key would send.
+    pub async fn read_only(cfg: &'a NetworkConfig, rpc: &RpcEndpoint) -> Result<Self> {
+        let sender = match cfg.accounts.owner_address() {
+            Some(owner) => owner,
+            None => cfg.accounts.deployer_address()?,
+        };
+        Self::over(cfg, rpc, None, sender, Options::default()).await
+    }
+
+    async fn over(
+        cfg: &'a NetworkConfig,
+        rpc: &RpcEndpoint,
+        wallet: Option<EthereumWallet>,
+        sender: Address,
+        opts: Options,
+    ) -> Result<Self> {
         tracing::info!(
             %sender,
-            signer = %signer.describe(),
             rpc = %rpc.describe(),
             max_fee_per_gas = cfg.network.max_fee_per_gas,
-            "applying"
+            "connecting"
         );
         // No signed send goes out above the network's fee cap, whatever the
         // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
@@ -406,10 +446,11 @@ impl<'a> Applier<'a> {
                 .layer(landed.clone())
                 .layer(Landed::retry()),
         );
-        let provider = ProviderBuilder::new()
-            .wallet(wallet)
-            .connect_client(client)
-            .erased();
+        let builder = ProviderBuilder::new();
+        let provider = match wallet {
+            Some(wallet) => builder.wallet(wallet).connect_client(client).erased(),
+            None => builder.connect_client(client).erased(),
+        };
 
         let chain_id = provider.get_chain_id().await.map_err(|e| {
             anyhow!("failed to read the chain id from {}: {e}", rpc.describe())
@@ -1508,24 +1549,47 @@ impl<'a> Applier<'a> {
             Some(self.sender),
         )
         .await?;
-        let receipt = send_once!(
-            IUUPSUpgradeable::new(proxy, &self.provider)
-                .upgradeToAndCall(new_impl, Bytes::new()),
-            format!("{contract}.upgradeToAndCall"),
-            &self.provider,
-            self.sender
-        )?;
+        self.point(upgrade, proxy, new_impl).await?;
+        Ok(new_impl)
+    }
+
+    /// Point `proxy` to `implementation`. A proxy whose EIP-1967 slot does not
+    /// show it afterwards is an error.
+    async fn point(
+        &self,
+        component: Upgrade,
+        proxy: Address,
+        implementation: Address,
+    ) -> Result<TransactionReceipt> {
+        let contract = component.contract();
+        let sent = async {
+            send_once!(
+                IUUPSUpgradeable::new(proxy, &self.provider)
+                    .upgradeToAndCall(implementation, Bytes::new()),
+                format!("{contract}.upgradeToAndCall"),
+                &self.provider,
+                self.sender
+            )
+        };
+        let receipt = timeout(UPGRADE_DEADLINE, sent).await.with_context(|| {
+            format!(
+                "{contract} at {proxy:#x}: no receipt of its upgradeToAndCall within \
+                 {UPGRADE_DEADLINE:?}. The transaction may still land: see what {:#x} \
+                 has pending before another run",
+                self.sender
+            )
+        })??;
         let found = self
             .provider
             .implementation_of(proxy, receipt.block())
             .await?;
-        if found != new_impl {
+        if found != implementation {
             bail!(
                 "{contract} at {proxy:#x} runs {found:#x} after upgradeToAndCall, not \
-                 the new implementation {new_impl:#x}"
+                 {implementation:#x}"
             );
         }
-        Ok(new_impl)
+        Ok(receipt)
     }
 
     /// Run the `--upgrade`s that name the proxy under `[contracts].<key>`.

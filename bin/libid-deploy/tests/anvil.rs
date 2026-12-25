@@ -24,6 +24,7 @@ use std::{
         PathBuf,
     },
     process::Command,
+    sync::mpsc,
     time::Duration,
 };
 
@@ -35,6 +36,7 @@ use alloy::{
         AnvilInstance,
     },
     primitives::{
+        bytes,
         keccak256,
         utils::Unit,
         Address,
@@ -86,6 +88,7 @@ use libid_contracts::{
     deploy::{
         deploy_contract_from,
         ProxyReads,
+        IMPLEMENTATION_SLOT,
     },
     factory::{
         predict_address,
@@ -132,7 +135,16 @@ use skewed_rpc::{
     Skew,
     SkewedRpc,
 };
-use tokio::time::timeout;
+use tokio::{
+    task::spawn_blocking,
+    time::{
+        advance,
+        pause,
+        resume,
+        sleep,
+        timeout,
+    },
+};
 
 // The canonical anvil account #0 key. Public test material, not a secret.
 const ANVIL_KEY: &str =
@@ -2240,6 +2252,52 @@ async fn the_plan_names_what_the_chains_evm_lacks() {
     }
 }
 
+/// A chain that answers a small call to a precompile and refuses one of the
+/// size or the gas that a proof needs is told apart from one that has it.
+#[tokio::test]
+async fn the_plan_names_a_precompile_too_small_for_a_proof() {
+    // Answers as the precompile does up to a length, and fails past it.
+    let one_pair = bytes!("3660c010601157600160005260206000f35bfe");
+    let small_numbers = bytes!("36606310601157600460005360016000f35bfe");
+    let at = Address::with_last_byte;
+    let few_gas = ["--hardfork", "cancun", "--gas-limit", "100000"];
+    // Its rules lack both precompiles, so what stands at their addresses runs.
+    let before_both = ["--hardfork", "homestead"];
+    for (args, codes, named) in [
+        (&few_gas[..], vec![], vec!["BN254 pairing"]),
+        (
+            &before_both[..],
+            vec![(at(8), one_pair), (at(5), small_numbers)],
+            vec!["BN254 pairing", "MODEXP"],
+        ),
+    ] {
+        let anvil = anvil_builder()
+            .args(args)
+            .try_spawn()
+            .expect("anvil spawns");
+        let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+        for (address, code) in codes {
+            provider
+                .anvil_set_code(address, code)
+                .await
+                .expect("anvil_setCode");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let line = plan
+            .items
+            .iter()
+            .find(|item| item.component == "network.evm")
+            .expect("the plan has the line");
+        assert_eq!(line.status, Status::Warn, "{args:?}: {}", line.detail);
+        for feature in named {
+            assert!(line.detail.contains(feature), "{args:?}: {}", line.detail);
+        }
+    }
+}
+
 /// The override changes where the calls go, not which chain the file
 /// describes: an anvil on another chain id is refused with the file's
 /// number, and nothing is sent.
@@ -3330,6 +3388,468 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
         provider.get_transaction_count(deployer).await.unwrap(),
         nonce
     );
+}
+
+/// A network with every component, its implementations replaced once: a proxy
+/// can be pointed back to the ones it ran first.
+struct Upgraded {
+    /// Runs until the test drops it.
+    anvil: AnvilInstance,
+    _dir: tempfile::TempDir,
+    cfg: NetworkConfig,
+    /// Each component on the implementation it ran first.
+    first: Vec<apply::Target>,
+    /// Each component on the one it runs.
+    second: Vec<apply::Target>,
+}
+
+impl Upgraded {
+    async fn deploy() -> Self {
+        let anvil = spawn_anvil();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_network_file(dir.path(), &anvil.endpoint());
+        declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+        apply_with(
+            &path,
+            apply::Options {
+                confirm_fresh_deploy: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let mut network = Self {
+            anvil,
+            _dir: dir,
+            cfg,
+            first: Vec::new(),
+            second: Vec::new(),
+        };
+        network.first = network.running().await;
+        apply_with(
+            &path,
+            apply::Options {
+                upgrades: every_upgrade().collect(),
+                ..Default::default()
+            },
+        )
+        .await;
+        network.second = network.running().await;
+        network
+    }
+
+    fn provider(&self) -> impl Provider {
+        ProviderBuilder::new().connect_http(self.anvil.endpoint_url())
+    }
+
+    fn proxy(&self, component: apply::Upgrade) -> Address {
+        self.cfg
+            .contracts
+            .address(component.contracts_key())
+            .expect("the file declares it")
+    }
+
+    /// What each component runs.
+    async fn running(&self) -> Vec<apply::Target> {
+        let mut running = Vec::new();
+        for component in every_upgrade() {
+            running.push(apply::Target {
+                component,
+                implementation: self
+                    .provider()
+                    .implementation_of(self.proxy(component), BlockId::latest())
+                    .await
+                    .unwrap(),
+            });
+        }
+        running
+    }
+
+    /// The plan as it reads now.
+    async fn plan(&self) -> String {
+        Plan::build(&self.cfg, &file_rpc(&self.cfg))
+            .await
+            .expect("plan")
+            .render()
+    }
+
+    /// How many transactions the deployer has sent.
+    async fn sent(&self) -> u64 {
+        self.provider()
+            .get_transaction_count(ANVIL_OWNER.parse().unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// `libid-deploy repoint --to <targets>`, signed with `key`.
+    async fn repoint_as(
+        &self,
+        key: &str,
+        targets: &[apply::Target],
+    ) -> anyhow::Result<apply::Repointed> {
+        self.checked(key, &file_rpc(&self.cfg), targets)
+            .await?
+            .send()
+            .await
+    }
+
+    async fn repoint(
+        &self,
+        targets: &[apply::Target],
+    ) -> anyhow::Result<apply::Repointed> {
+        self.repoint_as(ANVIL_KEY, targets).await
+    }
+
+    /// The run up to the operator's yes, through `rpc`.
+    async fn checked(
+        &self,
+        key: &str,
+        rpc: &RpcEndpoint,
+        targets: &[apply::Target],
+    ) -> anyhow::Result<apply::Repoint<'_>> {
+        let signer = SignerSource::from_spec(key).expect("local signer");
+        Applier::connect(&self.cfg, rpc, &signer, apply::Options::default())
+            .await?
+            .repoint(targets)
+            .await
+    }
+
+    /// The implementation that `component` ran first.
+    fn before(&self, component: apply::Upgrade) -> apply::Target {
+        let ran = self.first.iter().find(|t| t.component == component);
+        *ran.expect("every component is there")
+    }
+
+    /// Repoints the Notary Service, which is fine, and then `target`: the
+    /// refusal of the second, once it is sure that neither was sent.
+    async fn refusal(&self, target: apply::Target) -> String {
+        let sent = self.sent().await;
+        let fine = self.before(apply::Upgrade::NotaryService);
+        let error = self
+            .repoint(&[fine, target])
+            .await
+            .expect_err("the second is refused");
+        assert_eq!(self.sent().await, sent, "nothing was sent");
+        format!("{error:#}")
+    }
+}
+
+/// Every component `--upgrade` accepts.
+fn every_upgrade() -> impl Iterator<Item = apply::Upgrade> {
+    apply::Upgrade::VALUES
+        .iter()
+        .map(|value| value.parse().expect("value parses"))
+}
+
+/// Every component goes back to the implementation it ran, in one transaction
+/// each, and forward again. The table of releases knows all of them, so it
+/// holds the release this binary deploys.
+#[tokio::test]
+async fn repoint_moves_every_proxy_back_and_forth_and_deploys_nothing() {
+    let network = Upgraded::deploy().await;
+    let count = network.first.len() as u64;
+    for (before, after) in network.first.iter().zip(&network.second) {
+        assert_ne!(before.implementation, after.implementation);
+    }
+
+    let plan = network.plan().await;
+    for targets in [&network.first, &network.second] {
+        let sent = network.sent().await;
+        network.repoint(targets).await.expect("repoints");
+        assert_eq!(&network.running().await, targets);
+        assert_eq!(network.sent().await, sent + count);
+    }
+    assert_eq!(network.plan().await, plan, "nothing else moved");
+}
+
+/// A run that broke off after its first step sends only what is left.
+#[tokio::test]
+async fn a_repoint_started_again_sends_only_what_is_left() {
+    let network = Upgraded::deploy().await;
+    let targets = &network.first[..3];
+    network.repoint(&targets[..1]).await.expect("the first");
+    let sent = network.sent().await;
+    let done = network.repoint(targets).await.expect("the rest");
+    assert_eq!(done, apply::Repointed::Moved(2));
+    assert_eq!(network.sent().await, sent + 2);
+    assert_eq!(network.running().await[..3], *targets);
+}
+
+/// A dry run holds no key: it names each step that the declared owner's own
+/// run would send, whoever deployed, and sends none.
+#[tokio::test]
+async fn a_dry_run_of_repoint_names_each_step_and_sends_none() {
+    let network = Upgraded::deploy().await;
+    let sent = network.sent().await;
+    let mut cfg = network.cfg.clone();
+    cfg.accounts.deployer = ANVIL_NOTARY.parse().unwrap();
+    let shown = Applier::read_only(&cfg, &file_rpc(&cfg))
+        .await
+        .expect("no signer is asked for")
+        .repoint(&network.first)
+        .await
+        .expect("the declared owner owns them")
+        .render();
+    for target in &network.first {
+        let step = format!("point {} at", target.component);
+        assert!(shown.contains(&step), "{step}: {shown}");
+        assert!(shown.contains(&format!("-> {:#x}", target.implementation)));
+    }
+    assert_eq!(network.running().await, network.second);
+    assert_eq!(network.sent().await, sent);
+}
+
+/// Only a published release's code of that very contract, built for that
+/// network, goes behind a proxy.
+#[tokio::test]
+async fn repoint_refuses_any_other_code() {
+    let network = Upgraded::deploy().await;
+    let escrow = |implementation| apply::Target {
+        component: apply::Upgrade::HandleEscrow,
+        implementation,
+    };
+
+    let empty = network.refusal(escrow(Address::repeat_byte(0x77))).await;
+    assert!(empty.contains("has no code"), "got: {empty}");
+
+    let registry = network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::IdentityRegistry)
+        .unwrap();
+    let other = network.refusal(escrow(registry.implementation)).await;
+    assert!(
+        other.contains("HandleEscrow of no published release"),
+        "got: {other}"
+    );
+
+    // The escrow's own code, one byte off.
+    let provider = network.provider();
+    let own = network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::HandleEscrow)
+        .unwrap()
+        .implementation;
+    let mut code = provider.get_code_at(own).await.unwrap().to_vec();
+    *code.last_mut().unwrap() ^= 1;
+    provider.anvil_set_code(own, code.into()).await.unwrap();
+    let changed = network.refusal(escrow(own)).await;
+    assert!(changed.contains("no published release"), "got: {changed}");
+
+    // The splitter's own code, built for another registry.
+    let own = *network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::ReferralSplitter)
+        .unwrap();
+    let registry = network.cfg.contracts.stack().unwrap().identity_registry;
+    let mut code = provider
+        .get_code_at(own.implementation)
+        .await
+        .unwrap()
+        .to_vec();
+    let at = code
+        .windows(32)
+        .position(|word| word == registry.into_word().as_slice())
+        .expect("the constructor wrote the registry");
+    code[at + 12..at + 32].fill(0x99);
+    provider
+        .anvil_set_code(own.implementation, code.into())
+        .await
+        .unwrap();
+    let foreign = network.refusal(own).await;
+    assert!(foreign.contains("no published release"), "got: {foreign}");
+}
+
+/// A component named twice, or a signer that owns no proxy, sends nothing.
+#[tokio::test]
+async fn repoint_refuses_a_double_name_and_another_signer() {
+    let network = Upgraded::deploy().await;
+    let twice = network.refusal(network.second[0]).await;
+    assert!(twice.contains("named twice"), "got: {twice}");
+
+    // The canonical anvil account #1 key. Public test material, not a secret.
+    let other = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
+    let error = network
+        .repoint_as(other, &network.first[..1])
+        .await
+        .expect_err("it owns no proxy");
+    assert!(format!("{error:#}").contains("is owned by"), "{error:#}");
+}
+
+/// The signer offers the escrow to a next owner in the block that repoints
+/// it: the run stops there, and names the setting.
+#[tokio::test]
+async fn repoint_stops_at_a_setting_that_moved() {
+    let network = Upgraded::deploy().await;
+    let provider = network.provider();
+    let sent = network.sent().await;
+    // It waits for the run's first transaction, whose nonce comes before its
+    // own, and is mined with it.
+    let offer = HandleEscrow::new(network.proxy(apply::Upgrade::HandleEscrow), &provider)
+        .transferOwnership(ANVIL_NOTARY.parse().unwrap())
+        .from(ANVIL_OWNER.parse().unwrap())
+        .nonce(sent + 1)
+        .send()
+        .await
+        .expect("the offer is queued");
+    let error = network
+        .repoint(&[
+            network.before(apply::Upgrade::HandleEscrow),
+            network.before(apply::Upgrade::NotaryService),
+        ])
+        .await
+        .expect_err("the next owner moved");
+    assert!(
+        format!("{error:#}").contains("pendingOwner() moved"),
+        "{error:#}"
+    );
+    assert_eq!(network.sent().await, sent + 2, "the run stopped there");
+    assert!(offer.get_receipt().await.unwrap().status());
+}
+
+/// Right after an upgrade, an endpoint one block behind still shows the old
+/// code. A run that would undo the upgrade says that it sent nothing, and one
+/// with another proxy to move finds out from that proxy's block.
+#[tokio::test]
+async fn a_repoint_behind_the_head_never_passes_for_done() {
+    let network = Upgraded::deploy().await;
+    let escrow = apply::Upgrade::HandleEscrow;
+    let (old, new) = (
+        network.before(escrow),
+        *network
+            .second
+            .iter()
+            .find(|t| t.component == escrow)
+            .unwrap(),
+    );
+    network.repoint(&[old]).await.expect("back");
+    network.repoint(&[new]).await.expect("the newest block");
+    let head = network.provider().get_block_number().await.unwrap();
+    let run = async |targets: &[apply::Target]| {
+        let behind =
+            SkewedRpc::start(network.anvil.endpoint_url(), Skew::NumberBehind).await;
+        let rpc = RpcEndpoint::resolve(&network.cfg, Some(behind.endpoint())).unwrap();
+        network
+            .checked(ANVIL_KEY, &rpc, targets)
+            .await
+            .expect("the checks pass")
+            .send()
+            .await
+    };
+    assert_eq!(
+        run(&[old]).await.expect("nothing to send"),
+        apply::Repointed::Nothing { block: head - 1 }
+    );
+    let error = run(&[old, network.before(apply::Upgrade::NotaryService)])
+        .await
+        .expect_err("the escrow runs the new code");
+    assert!(format!("{error:#}").contains("handle-escrow"), "{error:#}");
+}
+
+/// While the operator is asked, another run moves the proxy: nothing is sent.
+#[tokio::test]
+async fn repoint_leaves_a_proxy_that_moved_since_the_checks() {
+    let network = Upgraded::deploy().await;
+    let target = network.before(apply::Upgrade::HandleEscrow);
+    let rpc = file_rpc(&network.cfg);
+    let asked = network.checked(ANVIL_KEY, &rpc, &[target]).await.unwrap();
+    network.repoint(&[target]).await.expect("the other run");
+    let sent = network.sent().await;
+    let error = asked.send().await.expect_err("it moved");
+    assert!(format!("{error:#}").contains("at the checks"), "{error:#}");
+    assert_eq!(network.sent().await, sent);
+}
+
+/// A proxy whose code refuses the move stops the run before the first one.
+#[tokio::test]
+async fn repoint_tries_every_move_before_it_sends_the_first() {
+    let network = Upgraded::deploy().await;
+    let escrow = apply::Upgrade::HandleEscrow;
+    let runs = network.second.iter().find(|t| t.component == escrow);
+    // Answers its owner to any call without arguments, and reverts on others.
+    let mut code = vec![0x60, 4, 0x36, 0x11, 0x60, 0x22, 0x57, 0x73];
+    code.extend(ANVIL_OWNER.parse::<Address>().unwrap());
+    code.extend([0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3, 0x5b, 0x5f, 0x5f, 0xfd]);
+    network
+        .provider()
+        .anvil_set_code(runs.unwrap().implementation, code.into())
+        .await
+        .unwrap();
+    let refused = network.refusal(network.before(escrow)).await;
+    assert!(refused.contains("would not take"), "got: {refused}");
+}
+
+/// The new code reverts on a getter that every release has: the run stops at
+/// that proxy.
+#[tokio::test]
+async fn repoint_stops_at_a_setting_that_reverts() {
+    let network = Upgraded::deploy().await;
+    let targets = [
+        network.before(apply::Upgrade::HandleEscrow),
+        network.before(apply::Upgrade::NotaryService),
+    ];
+    let rpc = file_rpc(&network.cfg);
+    let asked = network.checked(ANVIL_KEY, &rpc, &targets).await.unwrap();
+    // Answers `proxiableUUID()`, which the move asks for, and reverts on others.
+    let mut code = vec![0x5f, 0x35, 0x60, 0xe0, 0x1c, 0x63, 0x52, 0xd1, 0x90, 0x2d];
+    code.extend([0x14, 0x60, 0x11, 0x57, 0x5f, 0x5f, 0xfd, 0x5b, 0x7f]);
+    code.extend(IMPLEMENTATION_SLOT);
+    code.extend([0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3]);
+    network
+        .provider()
+        .anvil_set_code(targets[0].implementation, code.into())
+        .await
+        .unwrap();
+    let sent = network.sent().await;
+    let error = asked.send().await.expect_err("owner() reverts");
+    assert!(
+        format!("{error:#}").contains("owner() reverts"),
+        "{error:#}"
+    );
+    assert_eq!(network.sent().await, sent + 1, "the run stopped there");
+}
+
+/// A transaction that no block takes ends the run with what to look at.
+#[tokio::test]
+async fn repoint_waits_for_a_receipt_only_so_long() {
+    let network = Upgraded::deploy().await;
+    let provider = network.provider();
+    provider.anvil_set_auto_mine(false).await.unwrap();
+    let targets = [network.before(apply::Upgrade::HandleEscrow)];
+    let pending = async {
+        let owner = ANVIL_OWNER.parse().unwrap();
+        let sent = network.sent().await;
+        // Nothing announces a transaction in the pool.
+        while provider
+            .get_transaction_count(owner)
+            .pending()
+            .await
+            .unwrap()
+            == sent
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+        // The clock stands while a blocking task runs, so the run starts no
+        // new call; one that is out is answered before these.
+        pause();
+        let (ends, end) = mpsc::channel::<()>();
+        let stands = spawn_blocking(move || end.recv());
+        for _ in 0..3 {
+            network.sent().await;
+        }
+        advance(Duration::from_secs(300)).await;
+        resume();
+        drop(ends);
+        let _closed = stands.await.unwrap();
+    };
+    let both = async { tokio::join!(network.repoint(&targets), pending) };
+    let (ended, ()) = timeout(Duration::from_secs(330), both)
+        .await
+        .expect("the run ends by itself");
+    let error = ended.expect_err("no block takes it");
+    assert!(format!("{error:#}").contains("no receipt"), "{error:#}");
 }
 
 /// An existing stack upgraded and given its splitter through an endpoint

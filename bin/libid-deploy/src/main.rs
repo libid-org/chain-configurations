@@ -1,7 +1,10 @@
 //! `libid-deploy` — apply per-network desired-state configuration to
 //! chains. See the repository README for the full model.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use anyhow::{
     bail,
@@ -16,6 +19,7 @@ use libid_deploy::{
     apply::{
         self,
         Applier,
+        Repointed,
     },
     config::NetworkConfig,
     names,
@@ -25,6 +29,9 @@ use libid_deploy::{
     signer::SignerSource,
 };
 use tracing_subscriber::EnvFilter;
+
+/// The exit code of a `repoint` that had nothing to send.
+const NOTHING_SENT: u8 = 3;
 
 #[derive(Parser)]
 #[command(name = "libid-deploy", version, about)]
@@ -119,10 +126,51 @@ enum Command {
         #[arg(long)]
         fund: bool,
     },
+    /// Point proxies to implementations that already stand on the chain, one
+    /// transaction each, and deploy nothing. Each address must hold a
+    /// published release's code of that very contract. All are checked before
+    /// the first is sent; one that runs its implementation already is left,
+    /// so a run that broke off can be started again. A run with nothing to
+    /// send ends with exit code 3. One run at a time for a network.
+    Repoint {
+        /// Path to the network TOML file.
+        #[arg(long)]
+        network: PathBuf,
+        #[command(flatten)]
+        rpc: Rpc,
+        /// Signer spec, as for `apply`: the owner of every proxy named.
+        #[arg(long)]
+        signer: Option<String>,
+        /// Comma-separated `<component>=<address>`, in the order to send
+        /// them: a component by its `apply --upgrade` name, and the address
+        /// of the implementation it is to run. Name only code that the
+        /// proxy ran before: neither that nor the storage layout is checked.
+        #[arg(long, value_delimiter = ',', required = true)]
+        to: Vec<apply::Target>,
+        /// Run every check as the network file's owner, or its deployer where
+        /// it declares none, print what would be sent, and end there. Needs no
+        /// signer.
+        #[arg(long, conflicts_with_all = ["signer", "yes"])]
+        dry_run: bool,
+        /// Proceed without the interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// Waits for the operator's yes. Any other answer is an error.
+fn confirm() -> Result<()> {
+    println!("Type 'yes' to continue:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if line.trim() != "yes" {
+        bail!("aborted — nothing was sent");
+    }
+    Ok(())
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -183,7 +231,7 @@ async fn main() -> Result<()> {
                     "{}",
                     safes::render_address_table(genesis.admin, cfg.safes.keys())
                 );
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             let cfg = NetworkConfig::load(&network)?;
             let rpc = RpcEndpoint::resolve(&cfg, rpc.rpc_url.as_deref())?;
@@ -216,12 +264,7 @@ async fn main() -> Result<()> {
                     rpc.describe(),
                     signer.describe()
                 );
-                println!("Type 'yes' to continue:");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                if line.trim() != "yes" {
-                    bail!("aborted — nothing was sent");
-                }
+                confirm()?;
             }
 
             let opts = apply::Options {
@@ -235,6 +278,54 @@ async fn main() -> Result<()> {
                 .await?;
             print!("{}", summary.render());
         }
+        Command::Repoint {
+            network,
+            rpc,
+            signer,
+            to,
+            dry_run,
+            yes,
+        } => {
+            let cfg = NetworkConfig::load(&network)?;
+            let rpc = RpcEndpoint::resolve(&cfg, rpc.rpc_url.as_deref())?;
+            if dry_run {
+                let repoint = Applier::read_only(&cfg, &rpc).await?.repoint(&to).await?;
+                println!(
+                    "Repoint on {}, chain {} at {}, a dry run:",
+                    cfg.network.name,
+                    cfg.network.chain_id,
+                    rpc.describe()
+                );
+                print!("{}", repoint.render());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let spec = signer.unwrap_or_else(|| cfg.aws.kms_deployer.clone());
+            let signer = SignerSource::from_spec(&spec)?;
+            let repoint =
+                Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+                    .await?
+                    .repoint(&to)
+                    .await?;
+            println!(
+                "Repoint on {}, chain {} at {} via {}:",
+                cfg.network.name,
+                cfg.network.chain_id,
+                rpc.describe(),
+                signer.describe()
+            );
+            print!("{}", repoint.render());
+            if !yes {
+                confirm()?;
+            }
+            if let Repointed::Nothing { block } = repoint.send().await? {
+                tracing::warn!(
+                    block,
+                    "nothing was sent: every proxy named ran its implementation at this \
+                     block. After a newer upgrade the endpoint lags: run again"
+                );
+                return Ok(ExitCode::from(NOTHING_SENT));
+            }
+        }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

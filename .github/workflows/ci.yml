@@ -66,6 +66,10 @@ jobs:
       - name: Redact test
         run: bash .github/redact-test.sh
 
+      # apply.yml asks this script which runs may send transactions.
+      - name: Apply runs a release alone
+        run: bash .github/may-apply-test.sh
+
       # anvil for the integration tests.
       - id: foundry
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
