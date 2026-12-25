@@ -24,6 +24,7 @@ use std::{
         PathBuf,
     },
     process::Command,
+    time::Duration,
 };
 
 use alloy::{
@@ -131,6 +132,7 @@ use skewed_rpc::{
     Skew,
     SkewedRpc,
 };
+use tokio::time::timeout;
 
 // The canonical anvil account #0 key. Public test material, not a secret.
 const ANVIL_KEY: &str =
@@ -1508,6 +1510,36 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
         );
     }
 
+    // While the endpoint cannot say which verifier is in use, neither run
+    // takes it for none.
+    let unavailable = SkewedRpc::start(
+        anvil.endpoint_url(),
+        Skew::CallUnavailable(PlatformVerifierBase::honkVerifierCall::SELECTOR.into()),
+    )
+    .await;
+    let rpc = override_rpc(&cfg, unavailable.endpoint());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+        .await
+        .expect("apply connects")
+        .run(&path)
+        .await
+        .expect_err("apply cannot read the verifier in use");
+    let plan = Plan::build(&cfg, &rpc)
+        .await
+        .expect_err("plan cannot read the verifier in use");
+    for error in [apply, plan] {
+        let text = format!("{error:#}");
+        assert!(text.contains("honkVerifier read failed"), "{text}");
+        assert!(text.contains("backend unavailable"), "{text}");
+    }
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
+
     let kept = apply_with(&path, apply::Options::default()).await;
     assert!(kept.deployed.is_empty(), "{:?}", kept.deployed);
     assert!(kept.configured.is_empty(), "{:?}", kept.configured);
@@ -2102,6 +2134,36 @@ async fn a_transport_error_names_the_endpoint_by_its_origin() {
     }
 }
 
+/// An endpoint that takes the connection and never answers ends plan and
+/// apply with an error. The clock is paused, so the deadline passes at once.
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_that_never_answers_ends_the_run() {
+    let silent = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin = format!("http://{}", silent.local_addr().expect("addr"));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &origin);
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let rpc = file_rpc(&cfg);
+
+    let limit = Duration::from_secs(600);
+    let plan = timeout(limit, Plan::build(&cfg, &rpc))
+        .await
+        .expect("plan ends")
+        .expect_err("nothing answers at the endpoint");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let options = apply::Options::default();
+    let apply = timeout(limit, Applier::connect(&cfg, &rpc, &signer, options))
+        .await
+        .expect("apply ends")
+        .err()
+        .expect("nothing answers at the endpoint");
+    for error in [plan, apply] {
+        let text = format!("{error:#}");
+        assert!(text.contains("no answer within 60s"), "{text}");
+        assert!(text.contains(&origin), "{text}");
+    }
+}
+
 /// A JSON-RPC error the endpoint answers, on a success status and an error
 /// one, reaches plan's and apply's errors with the endpoint named by its
 /// origin, in its message and its data.
@@ -2130,6 +2192,50 @@ async fn a_json_rpc_error_names_the_endpoint_by_its_origin() {
             assert!(text.contains("no route for <path>"), "{status}: {text}");
             assert!(text.contains(origin), "{status}: {text}");
             assert!(!text.contains("MARKER"), "{status}: {text}");
+        }
+    }
+}
+
+/// A chain whose rules lack an instruction or a precompile the contracts use
+/// is told so by name, before anything is deployed there.
+#[tokio::test]
+async fn the_plan_names_what_the_chains_evm_lacks() {
+    let new = ["MCOPY", "TSTORE and TLOAD"];
+    let old = ["PUSH0", "MODEXP", "BN254 pairing"];
+    let always = ["ecrecover", "SHA-256"];
+    for (hardfork, lacks, has) in [
+        ("cancun", vec![], [&new[..], &old, &always].concat()),
+        ("shanghai", new.to_vec(), [&old[..], &always].concat()),
+        ("homestead", [&new[..], &old].concat(), always.to_vec()),
+    ] {
+        let anvil = anvil_builder()
+            .args(["--hardfork", hardfork])
+            .try_spawn()
+            .expect("anvil spawns");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let line = plan
+            .items
+            .iter()
+            .find(|item| item.component == "network.evm")
+            .expect("the plan has the line");
+        let expected = if lacks.is_empty() {
+            Status::Ok
+        } else {
+            Status::Warn
+        };
+        assert_eq!(line.status, expected, "{hardfork}: {}", line.detail);
+        for feature in lacks {
+            assert!(line.detail.contains(feature), "{hardfork}: {}", line.detail);
+        }
+        for feature in has {
+            assert!(
+                !line.detail.contains(feature),
+                "{hardfork}: {}",
+                line.detail
+            );
         }
     }
 }
@@ -3332,22 +3438,31 @@ async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
 /// `latest` state and estimates are one block behind the head: every read
 /// and estimate after a receipt goes to the newest receipt's block, so
 /// apply sees what each transaction left, a proxy's implementation before
-/// the factory deploy that points at it included, and converges.
+/// the factory deploy that points at it included, and converges. Its top-up
+/// is signed at the newest receipt's block, not at the older head.
 #[tokio::test]
 async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind() {
     let anvil = spawn_anvil();
     let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), behind.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    provider
+        .anvil_set_balance(E2E_WALLET.parse().unwrap(), U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
     let deployed = apply_with(
         &path,
         apply::Options {
             confirm_fresh_deploy: true,
+            fund: true,
             ..Default::default()
         },
     )
     .await;
     assert!(!deployed.deployed.is_empty(), "nothing deployed");
+    assert_eq!(deployed.funded.len(), 1, "{:?}", deployed.funded);
 
     // Straight to anvil, a second apply finds nothing to deploy or wire.
     write_network_file(dir.path(), &anvil.endpoint());
@@ -3552,6 +3667,121 @@ async fn apply_fund_tops_a_wallet_up_to_its_target_once() {
     assert_eq!(provider.get_balance(wallet).await.unwrap(), target);
     let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
     assert_eq!(settled.status_of("funding.e2e"), Some(Status::Ok));
+}
+
+/// A top-up whose send reaches the node but is answered `503` is sent once:
+/// the run ends with an error, the wallet holds its target, and the next run
+/// sends nothing.
+#[tokio::test]
+async fn a_top_up_whose_answer_is_lost_is_sent_once() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let wallet: Address = E2E_WALLET.parse().unwrap();
+    let target = U256::from(TOP_UP_TO_WEI);
+    provider
+        .anvil_set_balance(wallet, U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
+    apply_with(
+        &path,
+        apply::Options {
+            confirm_fresh_deploy: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+
+    let unanswered = SkewedRpc::start(anvil.endpoint_url(), Skew::SendUnanswered).await;
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let fund = || apply::Options {
+        fund: true,
+        ..Default::default()
+    };
+    let ended = Applier::connect(
+        &cfg,
+        &override_rpc(&cfg, unanswered.endpoint()),
+        &signer,
+        fund(),
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await;
+    // The node mines a send only after it has answered it.
+    provider.anvil_mine(Some(1), None).await.expect("mine");
+    assert_eq!(provider.get_balance(wallet).await.unwrap(), target);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce + 1
+    );
+    let err = ended.expect_err("the send was not answered").to_string();
+    assert!(err.contains("funding.e2e top-up send failed"), "{err}");
+    assert!(err.contains("503"), "{err}");
+
+    let again = apply_with(&path, fund()).await;
+    assert!(again.funded.is_empty(), "{:?}", again.funded);
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce + 1
+    );
+}
+
+/// A second run whose endpoint has not seen the block that mined the first
+/// run's top-up reads the balance and the nonce at one block: it signs the
+/// same nonce, which the chain refuses, and the wallet is paid once.
+#[tokio::test]
+async fn a_top_up_reads_its_balance_and_its_nonce_at_one_block() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    declare_funding(&path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    provider
+        .anvil_set_balance(E2E_WALLET.parse().unwrap(), U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
+    let fund = || apply::Options {
+        confirm_fresh_deploy: true,
+        fund: true,
+        ..Default::default()
+    };
+    let first = apply_with(&path, fund()).await;
+    assert_eq!(first.funded.len(), 1, "{:?}", first.funded);
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+
+    let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
+    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let second = Applier::connect(
+        &cfg,
+        &override_rpc(&cfg, behind.endpoint()),
+        &signer,
+        fund(),
+    )
+    .await
+    .expect("apply connects")
+    .run(&path)
+    .await;
+    assert_eq!(
+        provider
+            .get_balance(E2E_WALLET.parse().unwrap())
+            .await
+            .unwrap(),
+        U256::from(TOP_UP_TO_WEI)
+    );
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
+    let err = second.expect_err("the nonce is used").to_string();
+    assert!(err.contains("funding.e2e top-up send failed"), "{err}");
 }
 
 /// A wallet at or above its target gets nothing from `apply --fund`.

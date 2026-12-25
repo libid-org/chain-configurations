@@ -10,9 +10,11 @@
 //! records against the config to surface drift. A declared referral
 //! splitter follows the escrow it pays through ([`crate::splitter`]), the
 //! declared Safes come next ([`crate::safes`]), and the top-ups
-//! close the plan ([`crate::funding`]).
+//! close the plan ([`crate::funding`]). Its first line says whether the
+//! chain's EVM runs what the contracts are compiled to (`evm`).
 
 mod checks;
+mod evm;
 mod funding;
 mod safes;
 mod splitter;
@@ -20,6 +22,7 @@ mod splitter;
 use std::collections::BTreeMap;
 
 use alloy::{
+    eips::BlockId,
     primitives::Address,
     providers::{
         DynProvider,
@@ -30,6 +33,7 @@ use alloy::{
 };
 use anyhow::{
     anyhow,
+    Context,
     Result,
 };
 use checks::{
@@ -48,6 +52,7 @@ use checks::{
     RetiredNotary,
     RootsNotaryService,
     RootsRotation,
+    RootsTrust,
     TrustRoots,
     VerifierJwtRoots,
 };
@@ -214,6 +219,7 @@ impl Plan {
                 ),
             ));
         }
+        planner.evm().await;
         planner.stack().await?;
         planner.safes().await?;
         planner.entry_point().await?;
@@ -480,17 +486,31 @@ impl Planner<'_> {
             .call()
             .await
             .map_err(|e| e.to_string());
-        let needed = roots
-            .needsRotation()
-            .call()
-            .await
-            .map_err(|e| e.to_string());
+        let read = self.roots_trust(&roots).await.map_err(|e| e.to_string());
         self.push(RootsNotaryService {
             list,
             declared: notary_service,
             on_chain,
         });
-        self.push(RootsRotation { list, needed });
+        self.push(RootsRotation { list, read });
+    }
+
+    /// Whether a root list wants a rotation, and how long its keys are
+    /// trusted by the chain's clock.
+    async fn roots_trust(
+        &self,
+        roots: &JwtRoots::JwtRootsInstance<&DynProvider>,
+    ) -> Result<(bool, RootsTrust)> {
+        let needed = roots.needsRotation().call().await?;
+        let observed_at = roots.freshestObservedAt().call().await?;
+        let lifetime = roots.READING_LIFETIME().call().await?;
+        let head = self
+            .provider
+            .get_block(BlockId::latest())
+            .await?
+            .context("the chain has no latest block")?;
+        let trust = RootsTrust::at(head.header.timestamp, observed_at, lifetime);
+        Ok((needed, trust))
     }
 
     /// Reads which circuit verifiers the Platform Verifiers use, a new one

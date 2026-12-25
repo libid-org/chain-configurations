@@ -102,7 +102,7 @@ use libid_contracts::{
         CREATE2_DEPLOYER_FUNDING_WEI,
     },
     landed::Landed,
-    send_with_nonce_retry,
+    send_once,
     Artifacts,
 };
 
@@ -357,6 +357,8 @@ impl Summary {
 /// whatever answers.
 pub struct Applier<'a> {
     provider: DynProvider,
+    /// The newest block a receipt of this run named, as `provider` holds it.
+    landed: Landed,
     artifacts: Artifacts,
     cfg: &'a NetworkConfig,
     /// The deployer's canonical factory.
@@ -392,14 +394,16 @@ impl<'a> Applier<'a> {
         // No signed send goes out above the network's fee cap, whatever the
         // endpoint quotes. Every state read and estimate after a receipt goes to that receipt's
         // block, retried while the backend lacks it: a load-balanced endpoint
-        // can answer `latest` from a backend one block behind.
+        // can answer `latest` from a backend one block behind. A send is never retried:
+        // the node may have taken the one whose answer is lost.
+        let landed = Landed::default();
         let client = rpc.client(
             ClientBuilder::default()
                 .layer(FeeCap::new(
                     cfg.network.name.clone(),
                     cfg.network.max_fee_per_gas,
                 ))
-                .layer(Landed::default())
+                .layer(landed.clone())
                 .layer(Landed::retry()),
         );
         let provider = ProviderBuilder::new()
@@ -424,6 +428,7 @@ impl<'a> Applier<'a> {
         let factory = cfg.accounts.factory_genesis()?.address(&artifacts)?;
         Ok(Self {
             provider,
+            landed,
             artifacts,
             cfg,
             factory,
@@ -693,7 +698,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("NotaryService.fee read failed: {e}"))?;
         if on_chain_fee != notary_fee {
-            send_with_nonce_retry!(
+            send_once!(
                 service.setFee(notary_fee),
                 "NotaryService.setFee",
                 &self.provider,
@@ -711,7 +716,7 @@ impl<'a> Applier<'a> {
                     anyhow!("NotaryService.feeRecipient read failed: {e}")
                 })?;
             if on_chain_recipient != recipient {
-                send_with_nonce_retry!(
+                send_once!(
                     service.setFeeRecipient(recipient),
                     "NotaryService.setFeeRecipient",
                     &self.provider,
@@ -756,7 +761,7 @@ impl<'a> Applier<'a> {
         if on_chain == trusted {
             return Ok(());
         }
-        let receipt = send_with_nonce_retry!(
+        let receipt = send_once!(
             service.setNotary(key, trusted),
             "NotaryService.setNotary",
             &self.provider,
@@ -854,7 +859,7 @@ impl<'a> Applier<'a> {
                 anyhow!("IdentityRegistry.proofVerifier read failed: {e}")
             })?;
         if wired != proof_verifier {
-            send_with_nonce_retry!(
+            send_once!(
                 registry.setProofVerifier(proof_verifier),
                 "IdentityRegistry.setProofVerifier",
                 &self.provider,
@@ -961,7 +966,7 @@ impl<'a> Applier<'a> {
                 anyhow!("{}.notaryService read failed: {e}", list.contract)
             })?;
         if roots_notary != notary_service {
-            send_with_nonce_retry!(
+            send_once!(
                 roots.setNotaryService(notary_service),
                 format!("{}.setNotaryService", list.contract),
                 &self.provider,
@@ -1064,7 +1069,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending != desired {
-            send_with_nonce_retry!(
+            send_once!(
                 contract.transferOwnership(desired),
                 "LibidFactory.transferOwnership",
                 &self.provider,
@@ -1136,7 +1141,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending == sender {
-            send_with_nonce_retry!(
+            send_once!(
                 contract.acceptOwnership(),
                 "LibidFactory.acceptOwnership",
                 &self.provider,
@@ -1193,7 +1198,7 @@ impl<'a> Applier<'a> {
             name: name.to_string(),
             creationCode: creation_code,
         };
-        send_with_nonce_retry!(
+        send_once!(
             RawCallBuilder::new_raw(&self.provider, Bytes::from(call.abi_encode()))
                 .to(factory),
             format!("factory deploy of {name}"),
@@ -1376,7 +1381,7 @@ impl<'a> Applier<'a> {
             verifier.notaryService().call().await.map_err(|e| {
                 anyhow!("{}.notaryService read failed: {e}", platform.label)
             })?;
-        send_with_nonce_retry!(
+        send_once!(
             verifier.setTrustRoots(notary, circuit),
             format!("{}.setTrustRoots", platform.label),
             &self.provider,
@@ -1414,7 +1419,7 @@ impl<'a> Applier<'a> {
         if wired == jwt_roots {
             return Ok(());
         }
-        send_with_nonce_retry!(
+        send_once!(
             verifier.setJwtRoots(jwt_roots),
             format!("{}.setJwtRoots", platform.contract()),
             &self.provider,
@@ -1452,7 +1457,7 @@ impl<'a> Applier<'a> {
         if registered == proxy {
             return Ok(());
         }
-        send_with_nonce_retry!(
+        send_once!(
             version_set.setVerifier(platform_id, LAUNCH_VERIFIER_VERSION, proxy),
             format!("CeremonyProofVerifier.setVerifier({})", platform.label),
             &self.provider,
@@ -1503,7 +1508,7 @@ impl<'a> Applier<'a> {
             Some(self.sender),
         )
         .await?;
-        let receipt = send_with_nonce_retry!(
+        let receipt = send_once!(
             IUUPSUpgradeable::new(proxy, &self.provider)
                 .upgradeToAndCall(new_impl, Bytes::new()),
             format!("{contract}.upgradeToAndCall"),

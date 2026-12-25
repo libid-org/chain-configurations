@@ -7,7 +7,6 @@
 use std::fmt;
 
 use alloy::{
-    contract::Error as ContractError,
     eips::BlockId,
     primitives::{
         Address,
@@ -40,6 +39,7 @@ use libid_contracts::{
 use crate::{
     config::Stack,
     names,
+    rpc::Reverted,
 };
 
 /// `ReferralSplitterV2.WAIVED`: the fee a waived bind pays, which carries no
@@ -361,12 +361,7 @@ impl<P: Provider> FeeCall for IdentityRegistry::IdentityRegistryInstance<P> {
             Err(e) if e.as_decoded_error::<IdentityRegistry::NoFee>().is_some() => {
                 Ok(true)
             }
-            Err(ContractError::TransportError(e))
-                if e.as_error_resp()
-                    .is_some_and(|r| r.message.to_lowercase().contains("revert")) =>
-            {
-                Ok(false)
-            }
+            Err(e) if e.reverted() => Ok(false),
             Err(e) => Err(anyhow!(
                 "IdentityRegistry.bindWithFeeCall probe at {:#x} failed: {e}",
                 self.address()

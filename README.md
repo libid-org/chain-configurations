@@ -19,6 +19,9 @@ The model is DECLARATIVE:
    each component is "declared + present" (ok) or "declared + missing"
    (DEPLOY — apply would put it at exactly the declared address). A wrong
    declared address never gets that far: it fails validation at load.
+   The line `network.evm` is WARN when the chain lacks an instruction or a
+   precompile the contracts use, and names it: the code still deploys
+   there, and fails at the first call that needs it.
 4. `libid-deploy apply` deploys whatever the CHAIN lacks, re-sends the
    idempotent configuration, and performs explicitly requested upgrades.
    It **never rewrites the file** — after an apply the config is
@@ -478,7 +481,12 @@ balance is below `top_up_to_wei`, and nothing otherwise: one run sends at
 most `top_up_to_wei`, and a rerun sends nothing more. Apply checks the
 receipt and reads the balance again; a balance still below the target
 after the top-up is logged, not refused, since the address may spend in
-the same block. The top-ups run last, after the Safes, so a run that
+the same block. When the endpoint loses the answer to a send, the run
+ends with an error and the next run reads the balance anew: no
+transaction is sent a second time. The balance and the deployer's nonce
+are read at one block, so of two runs that both find the balance too low
+only one can pay: the chain refuses the other's nonce, and that run ends
+with an error. The top-ups run last, after the Safes, so a run that
 fails earlier sends none.
 
 `--fund` runs a full apply: run `plan` first and fund only when it shows

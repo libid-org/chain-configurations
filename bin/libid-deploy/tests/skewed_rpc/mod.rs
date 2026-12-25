@@ -16,7 +16,10 @@ use std::{
 
 use alloy::{
     eips::BlockId,
-    primitives::U64,
+    primitives::{
+        Selector,
+        U64,
+    },
     providers::{
         DynProvider,
         Provider,
@@ -30,7 +33,10 @@ use alloy::{
             ResponsePayload,
             RpcError,
         },
-        types::FeeHistory,
+        types::{
+            FeeHistory,
+            TransactionRequest,
+        },
     },
 };
 use http_body_util::{
@@ -44,6 +50,7 @@ use hyper::{
     },
     server::conn::http1,
     service::service_fn,
+    Response as HttpResponse,
     StatusCode,
 };
 use hyper_util::rt::TokioIo;
@@ -76,7 +83,8 @@ const READS: [(&str, usize); 5] = [
 pub enum Skew {
     /// A state read at `latest` answers from the block before the head: the
     /// backend serving it has not seen the block that mined the transaction
-    /// just confirmed. A read at a named block is answered there.
+    /// just confirmed. The latest block it names is that block too. A read
+    /// at a named block is answered there.
     LatestBehind,
     /// `eth_estimateGas` answers half the gas the transaction needs, so it
     /// is mined and runs out of gas.
@@ -92,6 +100,12 @@ pub enum Skew {
     /// upstream, with a JSON-RPC error whose message names the path and
     /// query it was sent to and whose data holds the whole URL.
     Refuse(StatusCode),
+    /// The first signed transaction reaches the node, and the endpoint
+    /// answers it `503`: the sender never learns that it was taken.
+    SendUnanswered,
+    /// Every `eth_call` of the function with this selector answers an error
+    /// of the backend's own, which says nothing about the contract.
+    CallUnavailable(Selector),
 }
 
 /// The endpoint, serving until it is dropped.
@@ -108,7 +122,7 @@ impl SkewedRpc {
         let upstream = Upstream {
             node: ProviderBuilder::new().connect_http(upstream).erased(),
             skew,
-            unseen: Arc::new(AtomicU32::new(0)),
+            skewed: Arc::new(AtomicU32::new(0)),
             origin: endpoint.clone(),
         };
         let server = tokio::spawn(async move {
@@ -131,7 +145,7 @@ impl SkewedRpc {
                                 .expect("request body")
                                 .to_bytes();
                             let (status, answer) = upstream.answer(&body, &asked).await;
-                            let response = hyper::Response::builder()
+                            let response = HttpResponse::builder()
                                 .status(status)
                                 .header("content-type", "application/json")
                                 .body(Full::new(answer))
@@ -177,6 +191,18 @@ struct Call {
 }
 
 impl Call {
+    /// Whether the transaction at `params[0]` calls the function `selector`.
+    fn calls(&self, selector: Selector) -> bool {
+        self.params
+            .first()
+            .map(|tx| {
+                serde_json::from_str::<TransactionRequest>(tx.get())
+                    .expect("a transaction request")
+            })
+            .and_then(|tx| tx.input.into_input())
+            .is_some_and(|input| input.starts_with(selector.as_slice()))
+    }
+
     /// The block this read names at `params[at]`: `None` for `latest` or
     /// none given.
     fn named_block(&self, at: usize) -> Option<BlockId> {
@@ -191,8 +217,9 @@ impl Call {
 struct Upstream {
     node: DynProvider,
     skew: Skew,
-    /// Reads at a named block answered `header not found` so far.
-    unseen: Arc<AtomicU32>,
+    /// Requests [`Skew::UnseenBlock`] or [`Skew::SendUnanswered`] skewed so
+    /// far.
+    skewed: Arc<AtomicU32>,
     /// `http://127.0.0.1:<port>`, the endpoint's own origin.
     origin: String,
 }
@@ -218,7 +245,7 @@ impl Upstream {
         if let Some((_, at)) = READS.iter().find(|(method, _)| *method == call.method) {
             match (self.skew, call.named_block(*at)) {
                 (Skew::LatestBehind, None) => self.lag(&mut call.params, *at).await,
-                (Skew::UnseenBlock(reads), Some(_)) if self.unseen(reads) => {
+                (Skew::UnseenBlock(reads), Some(_)) if self.among_first(reads) => {
                     return (
                         StatusCode::OK,
                         reply(
@@ -234,6 +261,25 @@ impl Upstream {
                 _ => {}
             }
         }
+        if matches!(self.skew, Skew::LatestBehind)
+            && call.method == "eth_getBlockByNumber"
+            && call.named_block(0).is_none()
+        {
+            self.lag(&mut call.params, 0).await;
+        }
+        if let Skew::CallUnavailable(selector) = self.skew {
+            if call.method == "eth_call" && call.calls(selector) {
+                let failure = ErrorPayload {
+                    code: -32000,
+                    message: "backend unavailable".into(),
+                    data: None,
+                };
+                return (
+                    StatusCode::OK,
+                    reply(call.id, ResponsePayload::Failure(failure)),
+                );
+            }
+        }
         let params = to_raw_value(&call.params).expect("params serialize");
         let payload = match self
             .node
@@ -244,15 +290,21 @@ impl Upstream {
             Err(RpcError::ErrorResp(error)) => ResponsePayload::Failure(error),
             Err(e) => panic!("upstream {}: {e}", call.method),
         };
+        if matches!(self.skew, Skew::SendUnanswered)
+            && call.method == "eth_sendRawTransaction"
+            && self.among_first(1)
+        {
+            return (StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
+        }
         (StatusCode::OK, reply(call.id, payload))
     }
 
-    /// Whether this read at a named block is one of the first `reads`,
-    /// which [`Skew::UnseenBlock`] answers `header not found`.
-    fn unseen(&self, reads: u32) -> bool {
-        self.unseen
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |answered| {
-                (answered < reads).then(|| answered + 1)
+    /// Whether this request is one of the first `count` that the skew
+    /// applies to.
+    fn among_first(&self, count: u32) -> bool {
+        self.skewed
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |skewed| {
+                (skewed < count).then(|| skewed + 1)
             })
             .is_ok()
     }

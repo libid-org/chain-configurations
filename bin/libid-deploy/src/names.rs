@@ -189,9 +189,12 @@ pub fn canonical_name(key: &str) -> Option<&'static str> {
 pub fn render_address_table(genesis: FactoryGenesis) -> anyhow::Result<String> {
     use std::fmt::Write;
 
-    use libid_contracts::factory::CREATE2_DEPLOYER;
+    use libid_contracts::{
+        factory::CREATE2_DEPLOYER,
+        Artifacts,
+    };
 
-    let artifacts = libid_contracts::Artifacts::embedded();
+    let artifacts = Artifacts::embedded();
     let factory = genesis.address(&artifacts)?;
     let mut out = String::new();
     let _ = writeln!(
