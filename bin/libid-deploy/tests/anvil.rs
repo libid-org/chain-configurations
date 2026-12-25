@@ -3829,7 +3829,10 @@ async fn repoint_waits_for_a_receipt_only_so_long() {
         tokio::time::advance(Duration::from_secs(300)).await;
         tokio::time::resume();
     };
-    let (ended, ()) = tokio::join!(network.repoint(&targets), pending);
+    let both = async { tokio::join!(network.repoint(&targets), pending) };
+    let (ended, ()) = timeout(Duration::from_secs(330), both)
+        .await
+        .expect("the run ends by itself");
     let error = ended.expect_err("no block takes it");
     assert!(format!("{error:#}").contains("no receipt"), "{error:#}");
 }
