@@ -229,7 +229,7 @@ impl<'a> Applier<'a> {
                     .chain(accounts.retired_notaries.iter().copied())
                 {
                     held.push(Setting::read_by(NotaryService::isTrustedNotaryCall {
-                        notary,
+                        key: notary,
                     }));
                 }
                 held
@@ -241,8 +241,8 @@ impl<'a> Applier<'a> {
                 .into_iter()
                 .map(|platform| {
                     Setting::read_by(CeremonyProofVerifier::verifierOfCall {
-                        platform: platform.id(),
-                        version: LAUNCH_VERIFIER_VERSION,
+                        platformId: platform.id(),
+                        verifierVersion: LAUNCH_VERIFIER_VERSION,
                     })
                 })
                 .collect(),
