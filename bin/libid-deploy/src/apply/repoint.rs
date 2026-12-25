@@ -323,8 +323,24 @@ impl Repoint<'_> {
                 .with_context(|| format!("the receipt of {component} names no block"))?;
             for setting in self.applier.settings(component)? {
                 let getter = setting.getter;
-                let before = self.applier.setting(proxy, &setting, mined - 1).await?;
-                let after = self.applier.setting(proxy, &setting, mined).await?;
+                let uncompared = || {
+                    format!(
+                        "{component} at {proxy:#x} runs {:#x} now, and its settings \
+                         are not all compared; a run started again leaves it as it is, \
+                         so read them with `plan`",
+                        step.to
+                    )
+                };
+                let before = self
+                    .applier
+                    .setting(proxy, &setting, mined - 1)
+                    .await
+                    .with_context(uncompared)?;
+                let after = self
+                    .applier
+                    .setting(proxy, &setting, mined)
+                    .await
+                    .with_context(uncompared)?;
                 match (before, after) {
                     (Some(before), Some(after)) if before != after => bail!(
                         "{component} at {proxy:#x} runs {:#x} now, and {getter} moved \
