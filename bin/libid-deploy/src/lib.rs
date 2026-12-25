@@ -17,7 +17,7 @@
 //! multisigs a network holds beside the stack ([`safes`]), the ERC-4337
 //! EntryPoint it may declare ([`entry_point`]), and the testnet addresses the
 //! deployer tops up ([`funding`]), and the fee cap every signed send is held
-//! to ([`fee_cap`]) and the layer that sends each one once ([`send_once`]).
+//! to ([`fee_cap`]).
 
 pub mod apply;
 pub mod circuits;
@@ -30,6 +30,5 @@ pub mod plan;
 pub mod platforms;
 pub mod rpc;
 pub mod safes;
-pub mod send_once;
 pub mod signer;
 pub mod splitter;
