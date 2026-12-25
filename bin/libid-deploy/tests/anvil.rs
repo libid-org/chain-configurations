@@ -3380,7 +3380,7 @@ impl Upgraded {
         network
     }
 
-    fn provider(&self) -> impl Provider + 'static {
+    fn provider(&self) -> impl Provider {
         ProviderBuilder::new().connect_http(self.anvil.endpoint_url())
     }
 
@@ -3584,8 +3584,8 @@ async fn repoint_refuses_a_double_name_and_another_signer() {
     assert!(format!("{error:#}").contains("is owned by"), "{error:#}");
 }
 
-/// The escrow's next owner takes it over in the block that repoints it: the
-/// run stops there, and names the setting.
+/// The signer offers the escrow to a next owner in the block that repoints
+/// it: the run stops there, and names the setting.
 #[tokio::test]
 async fn repoint_stops_at_a_setting_that_moved() {
     let network = Upgraded::deploy().await;
@@ -3596,47 +3596,30 @@ async fn repoint_stops_at_a_setting_that_moved() {
             .find(|t| t.component == wanted)
             .unwrap()
     };
-    let escrow = network.proxy(apply::Upgrade::HandleEscrow);
     let provider = network.provider();
-    let next: Address = ANVIL_NOTARY.parse().unwrap();
-    provider
-        .send_as(
-            ANVIL_OWNER.parse().unwrap(),
-            escrow,
-            HandleEscrow::transferOwnershipCall { newOwner: next },
-            U256::ZERO,
-        )
-        .await;
-    // It waits in the pool until the run's own transaction is there too. The
-    // lowest tip puts it second in their block.
-    provider.anvil_set_auto_mine(false).await.unwrap();
-    let accept = HandleEscrow::new(escrow, &provider)
-        .acceptOwnership()
-        .from(next)
-        .max_fee_per_gas(ANVIL_MAX_FEE_PER_GAS)
-        .max_priority_fee_per_gas(0)
+    let sent = network.sent().await;
+    // It waits for the run's first transaction, whose nonce comes before its
+    // own, and is mined with it.
+    let offer = HandleEscrow::new(network.proxy(apply::Upgrade::HandleEscrow), &provider)
+        .transferOwnership(ANVIL_NOTARY.parse().unwrap())
+        .from(ANVIL_OWNER.parse().unwrap())
+        .nonce(sent + 1)
         .send()
         .await
-        .expect("the takeover is pooled");
-    let mut pooled = provider.watch_pending_transactions().await.unwrap().spawn();
-    let sent = network.sent().await;
-    let miner = network.provider();
-    let mined = tokio::spawn(async move {
-        while pooled.recv().await.unwrap().is_empty() {}
-        miner.anvil_mine(Some(1), None).await.unwrap();
-        miner.anvil_set_auto_mine(true).await.unwrap();
-    });
+        .expect("the offer is queued");
     let error = network
         .repoint(&[
             at(apply::Upgrade::HandleEscrow),
             at(apply::Upgrade::NotaryService),
         ])
         .await
-        .expect_err("the owner moved");
-    assert!(format!("{error:#}").contains("owner() moved"), "{error:#}");
-    assert_eq!(network.sent().await, sent + 1, "the run stopped there");
-    mined.await.unwrap();
-    assert!(accept.get_receipt().await.unwrap().status());
+        .expect_err("the next owner moved");
+    assert!(
+        format!("{error:#}").contains("pendingOwner() moved"),
+        "{error:#}"
+    );
+    assert_eq!(network.sent().await, sent + 2, "the run stopped there");
+    assert!(offer.get_receipt().await.unwrap().status());
 }
 
 /// An existing stack upgraded and given its splitter through an endpoint
