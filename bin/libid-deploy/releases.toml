@@ -1,1 +1,185 @@
-code = []
+# Written by `cargo run --example releases`, which says how. Never by hand.
+
+[[code]]
+contract = "NotaryService"
+releases = ["0.19.0"]
+hash = "0x9bb06ae43c478506a9268277a9b373528d671052331052b46979fae730b4c37b"
+own = [3245, 3408]
+
+[[code]]
+contract = "NotaryService"
+releases = ["0.20.0", "0.21.0", "0.22.0", "0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0"]
+hash = "0x8e9dbfe3081870306d190b99d702161c4587c4aa89f9965f83bc87e932da8330"
+own = [3187, 3350]
+
+[[code]]
+contract = "NotaryService"
+releases = ["0.27.0", "0.28.0", "0.29.0"]
+hash = "0xb6847107221853ad8fa80045c196fde92b81c148d44e3b4200ccb96859cd89b7"
+own = [2973, 3137]
+
+[[code]]
+contract = "CeremonyProofVerifier"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0", "0.23.0"]
+hash = "0x6165ed6538227e8445219bbfc19860c99af8306c146c01296ceb55f8e5df2ea6"
+own = [2087, 2291]
+
+[[code]]
+contract = "CeremonyProofVerifier"
+releases = ["0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0", "0.29.0"]
+hash = "0x8c442caee5ee5b4c62237aa6952c5fee3fda73f3a714ac0e906fc444744e6cb0"
+own = [1596, 1760]
+
+[[code]]
+contract = "IdentityRegistry"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0"]
+hash = "0x62fac9560f1e0800aeba39b5bd47b99361e4c52343d707d5027fec9435c355e4"
+own = [2696, 2861]
+
+[[code]]
+contract = "IdentityRegistry"
+releases = ["0.23.0"]
+hash = "0x641d43bc6c754555733b190562f56d44a45c5ed43666781f93f3b0350a2993d5"
+own = [2707, 2872]
+
+[[code]]
+contract = "IdentityRegistry"
+releases = ["0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0", "0.29.0"]
+hash = "0x062a81e7cb84daa41a787e5bd47301a3def826e8a4ed98d7ecbc2427fd80255c"
+own = [2718, 2883]
+
+[[code]]
+contract = "HandleEscrow"
+releases = ["0.19.0", "0.20.0"]
+hash = "0x789a3a8f86c5ab1520d19f41da68a80ccc2246398ebd01fb4db5a1c2cfe93035"
+own = [2183, 2347]
+
+[[code]]
+contract = "HandleEscrow"
+releases = ["0.21.0", "0.22.0", "0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0"]
+hash = "0xfc2090809589ce46b39719124bad5c8028e33db58b79afc5d0bb9adce8cfe068"
+own = [1624, 1787]
+
+[[code]]
+contract = "HandleEscrow"
+releases = ["0.29.0"]
+hash = "0x281b96c861c1ca36228bd5b72123eb8878a96339a424dbc2c67363a3f5d69a5e"
+own = [2486, 2649]
+
+[[code]]
+contract = "GoogleJwtRoots"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0"]
+hash = "0xb23916219c2119aad7a55fbec7ae062b00e830526425996cb80e70ca6b18e18b"
+own = [1472, 3293]
+
+[[code]]
+contract = "GoogleJwtRoots"
+releases = ["0.23.0", "0.24.0", "0.24.1"]
+hash = "0x89bc141c18d9dbf5a7306621ff726acb356ea6d68cf0d424e29861c2ca751462"
+own = [1472, 3228]
+
+[[code]]
+contract = "GoogleJwtRoots"
+releases = ["0.25.0", "0.26.0", "0.27.0", "0.28.0"]
+hash = "0x6cea30c40a8aa93cf8773a85357a8fff8ce234dc06e795242b13c14ce667355b"
+own = [1516, 3272]
+
+[[code]]
+contract = "GoogleJwtRoots"
+releases = ["0.29.0"]
+hash = "0x270736c099edfa170cf8a438112e0e54d1d74cc1a161d08f60e15a36ccd87141"
+own = [1516, 3272]
+
+[[code]]
+contract = "TelegramJwtRoots"
+releases = ["0.23.0", "0.24.0", "0.24.1"]
+hash = "0x35154f8cd8fd257e61dbcd89182a09c4b1b7725770819fc17006fca128518065"
+own = [1472, 3228]
+
+[[code]]
+contract = "TelegramJwtRoots"
+releases = ["0.25.0", "0.26.0", "0.27.0", "0.28.0"]
+hash = "0x89b5ae8bafb90a67615e0e62a95502aa28059d1ab5053de1e745814dcd8b58a8"
+own = [1516, 3272]
+
+[[code]]
+contract = "TelegramJwtRoots"
+releases = ["0.29.0"]
+hash = "0xbcbfdf83d9464fac5ed2a8f52eef57c323a0ec94b411cc697eb3263815a2f1d9"
+own = [1516, 3272]
+
+[[code]]
+contract = "XPlatformVerifier"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0"]
+hash = "0xd7590a0f33f6f85d79db6d19c77271f15538b5d66fe4edd8e526ac6fdd9c5ef1"
+own = [6250, 6396]
+
+[[code]]
+contract = "XPlatformVerifier"
+releases = ["0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0"]
+hash = "0x0416be2cecb85e68dfe3e5303c15fbf79706392e04623e1f852f65ae3b34827a"
+own = [6250, 6396]
+
+[[code]]
+contract = "XPlatformVerifier"
+releases = ["0.29.0"]
+hash = "0x4f9d3927915031480112c6e5bba6b136f65d2ad733626239136387c01a6a133c"
+own = [6266, 6412]
+
+[[code]]
+contract = "GitHubPlatformVerifier"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0"]
+hash = "0x2ccdf1d9b95a9cafdc187da8dde3996b387e79d8dd1c4b55410e7b432423be0c"
+own = [6112, 6258]
+
+[[code]]
+contract = "GitHubPlatformVerifier"
+releases = ["0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0"]
+hash = "0xadebdecee974628cc0741c3598cb51de2884f06684b0a4e1debf76209a8a4a09"
+own = [6112, 6258]
+
+[[code]]
+contract = "GitHubPlatformVerifier"
+releases = ["0.27.0", "0.28.0"]
+hash = "0x28971275ec47408e586493f21a73e01b1570f6b7b54a383e560c1e4908e6adb7"
+own = [6492, 6638]
+
+[[code]]
+contract = "GitHubPlatformVerifier"
+releases = ["0.29.0"]
+hash = "0xc58887b5d070e3458b7153f3ec4b0092afc589c8835687cc9c30d4ee9e29daa7"
+own = [6128, 6274]
+
+[[code]]
+contract = "GooglePlatformVerifier"
+releases = ["0.19.0", "0.20.0", "0.21.0", "0.22.0"]
+hash = "0x0c47c4fbe6630e54e5ff5069776ca3cab8c8b81238d68da74d1b1c3d86ea8450"
+own = [3773, 3919]
+
+[[code]]
+contract = "GooglePlatformVerifier"
+releases = ["0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0", "0.29.0"]
+hash = "0x9abb343cc276628ea57d5337d89a1ea38b9f526c2cac30cdcefbbb3b2792f423"
+own = [3757, 3903]
+
+[[code]]
+contract = "TelegramPlatformVerifier"
+releases = ["0.23.0", "0.24.0", "0.24.1", "0.25.0", "0.26.0", "0.27.0", "0.28.0", "0.29.0"]
+hash = "0xcaa24aee1d81f069de7284d1aec189f6596e0745a4a7a23cc8a5c26ebb1a8f37"
+own = [3835, 3981]
+
+[[code]]
+contract = "ReferralSplitterV2"
+releases = ["0.27.0"]
+hash = "0xaefca35da0ecc0ee4974f5f990962fa3314f610dcf8d1a0429a3d550d04e48a3"
+own = [2083, 2287]
+registry = [1384, 2712, 3158]
+escrow = [869, 3241]
+
+[[code]]
+contract = "ReferralSplitterV2"
+releases = ["0.28.0", "0.29.0"]
+hash = "0x84bd8a74bbbca1e9eb2293a4cf3dda64ae764ee63b295c06e9aec2ba148d45d1"
+own = [3539, 3743]
+registry = [2767, 4168, 6050]
+escrow = [924, 6133]

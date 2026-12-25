@@ -22,6 +22,7 @@ use alloy::{
         Bytes,
     },
     providers::{
+        ext::AnvilApi,
         Provider,
         ProviderBuilder,
     },
@@ -51,6 +52,11 @@ const OLDEST: Version = Version(0, 19, 0);
 /// What stands in for the splitter's registry and escrow.
 const REGISTRY: Address = Address::repeat_byte(0xa1);
 const ESCROW: Address = Address::repeat_byte(0xa2);
+
+/// Pushes the 20 bytes behind it.
+const PUSH20: u8 = 0x73;
+/// `PUSH0 MSTORE PUSH1 32 PUSH0 RETURN`: returns the word on the stack.
+const MSTORE_AND_RETURN_WORD: [u8; 6] = [0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
 
 #[derive(Parser)]
 struct Cli {
@@ -100,6 +106,12 @@ async fn main() -> Result<()> {
 
     let anvil = Anvil::new().try_spawn()?;
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    // The splitter's constructor asks its escrow for the registry: this code
+    // answers every call with it.
+    let mut answers = vec![PUSH20];
+    answers.extend(REGISTRY);
+    answers.extend(MSTORE_AND_RETURN_WORD);
+    provider.anvil_set_code(ESCROW, answers.into()).await?;
     let creator = anvil.addresses()[0];
     let created = creator.create(0);
     let mut table = Releases { code: Vec::new() };
