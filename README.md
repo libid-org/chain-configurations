@@ -127,7 +127,8 @@ beside the Platform Verifiers under one `foundry.toml`, and embeds the
 artifacts in the crate. This repository deploys them. The three `libid-*`
 pins in `bin/libid-deploy/Cargo.toml` are the one place every artifact
 moves from — the circuits release the Honk verifiers derive from included
-— and `Cargo.lock` is the only other file a bump touches.
+— and a bump touches two other files: `Cargo.lock`, and
+`bin/libid-deploy/releases.toml`, which gains the release's code hashes.
 
 The circuits release the embedded verifiers came from is read back out of
 the crate (`libid_contracts::circuits::version`) and becomes part of each
