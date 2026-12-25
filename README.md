@@ -616,11 +616,10 @@ apply initiates it and, on anvil, completes it by impersonation.
    `source: release` needs a `release` tag that exists. The guard reads
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
-   other sha256, or a binary whose `--version` differs from the tag. On a
-   network whose `aws.kms_deployer` is any other key, the guard also
-   requires the tag's commit on main and runs `gh attestation verify` on the
-   asset, refusing it unless `release.yml` attested it from a commit on main
-   at the tag.
+   other sha256, or a binary whose `--version` differs from the tag. On
+   every network the guard also requires the tag's commit on main and runs
+   `gh attestation verify` on the asset, refusing it unless `release.yml`
+   attested it from a commit on main at the tag.
 3. A `plan` job, always, with no environment, no AWS role and no secret:
    it validates the file against the chain id its public `rpc_url` reports
    and runs `plan` through that endpoint, so a dispatch from any branch can
