@@ -651,10 +651,11 @@ apply initiates it and, on anvil, completes it by impersonation.
    or AWS credential. `mode: apply` runs only from main and only a release,
    on every network, the testnets too: `.github/may-apply.sh` refuses
    `source: branch` and `contracts_ref`, here and once more in the `apply`
-   job. In both modes it refuses a `repoint` that is no such list or comes
-   with `upgrade`, `confirm_fresh_deploy` or `fund`. A plan takes both on a network whose `aws.kms_deployer` is
+   job. A plan takes both on a network whose `aws.kms_deployer` is
    `alias/libid-testnet-deployer`; how a branch's apply is tried is in
    [Trying a branch](#trying-a-branch).
+   In both modes it refuses a `repoint` that is no such list or comes with
+   `upgrade`, `confirm_fresh_deploy` or `fund`.
    `source: release` needs a `release` tag that exists. The guard reads
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
