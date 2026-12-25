@@ -3332,6 +3332,299 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
     );
 }
 
+/// A network with every component, its implementations replaced once: a proxy
+/// can be pointed back to the ones it ran first.
+struct Upgraded {
+    /// Runs until the test drops it.
+    anvil: AnvilInstance,
+    _dir: tempfile::TempDir,
+    cfg: NetworkConfig,
+    /// Each component on the implementation it ran first.
+    first: Vec<apply::Target>,
+    /// Each component on the one it runs.
+    second: Vec<apply::Target>,
+}
+
+impl Upgraded {
+    async fn deploy() -> Self {
+        let anvil = spawn_anvil();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_network_file(dir.path(), &anvil.endpoint());
+        declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+        apply_with(
+            &path,
+            apply::Options {
+                confirm_fresh_deploy: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let mut network = Self {
+            anvil,
+            _dir: dir,
+            cfg,
+            first: Vec::new(),
+            second: Vec::new(),
+        };
+        network.first = network.running().await;
+        apply_with(
+            &path,
+            apply::Options {
+                upgrades: every_upgrade().collect(),
+                ..Default::default()
+            },
+        )
+        .await;
+        network.second = network.running().await;
+        network
+    }
+
+    fn provider(&self) -> impl Provider {
+        ProviderBuilder::new().connect_http(self.anvil.endpoint_url())
+    }
+
+    fn proxy(&self, component: apply::Upgrade) -> Address {
+        self.cfg
+            .contracts
+            .address(component.contracts_key())
+            .expect("the file declares it")
+    }
+
+    /// What each component runs.
+    async fn running(&self) -> Vec<apply::Target> {
+        let mut running = Vec::new();
+        for component in every_upgrade() {
+            running.push(apply::Target {
+                component,
+                implementation: self
+                    .provider()
+                    .implementation_of(self.proxy(component), BlockId::latest())
+                    .await
+                    .unwrap(),
+            });
+        }
+        running
+    }
+
+    /// How many transactions the deployer has sent.
+    async fn sent(&self) -> u64 {
+        self.provider()
+            .get_transaction_count(ANVIL_OWNER.parse().unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// `libid-deploy repoint --to <targets>`, signed with `key`.
+    async fn repoint_as(
+        &self,
+        key: &str,
+        targets: &[apply::Target],
+    ) -> anyhow::Result<()> {
+        let signer = SignerSource::from_spec(key).expect("local signer");
+        Applier::connect(
+            &self.cfg,
+            &file_rpc(&self.cfg),
+            &signer,
+            apply::Options::default(),
+        )
+        .await?
+        .repoint(targets)
+        .await?
+        .send()
+        .await
+    }
+
+    async fn repoint(&self, targets: &[apply::Target]) -> anyhow::Result<()> {
+        self.repoint_as(ANVIL_KEY, targets).await
+    }
+
+    /// Repoints the Notary Service, which is fine, and then `target`: the
+    /// refusal of the second, once it is sure that neither was sent.
+    async fn refusal(&self, target: apply::Target) -> String {
+        let sent = self.sent().await;
+        let fine = *self
+            .first
+            .iter()
+            .find(|t| t.component == apply::Upgrade::NotaryService)
+            .unwrap();
+        let error = self
+            .repoint(&[fine, target])
+            .await
+            .expect_err("the second is refused");
+        assert_eq!(self.sent().await, sent, "nothing was sent");
+        format!("{error:#}")
+    }
+}
+
+/// Every component `--upgrade` accepts.
+fn every_upgrade() -> impl Iterator<Item = apply::Upgrade> {
+    apply::Upgrade::VALUES
+        .iter()
+        .map(|value| value.parse().expect("value parses"))
+}
+
+/// Every component goes back to the implementation it ran, in one transaction
+/// each, and forward again. The table of releases knows all of them, so it
+/// holds the release this binary deploys.
+#[tokio::test]
+async fn repoint_moves_every_proxy_back_and_forth_and_deploys_nothing() {
+    let network = Upgraded::deploy().await;
+    let count = network.first.len() as u64;
+    for (before, after) in network.first.iter().zip(&network.second) {
+        assert_ne!(before.implementation, after.implementation);
+    }
+
+    for targets in [&network.first, &network.second] {
+        let sent = network.sent().await;
+        network.repoint(targets).await.expect("repoints");
+        assert_eq!(&network.running().await, targets);
+        assert_eq!(network.sent().await, sent + count);
+    }
+    let plan = Plan::build(&network.cfg, &file_rpc(&network.cfg))
+        .await
+        .expect("plan");
+    assert!(
+        plan.items
+            .iter()
+            .all(|item| matches!(item.status, Status::Ok | Status::Skipped)),
+        "{}",
+        plan.render()
+    );
+}
+
+/// A run that broke off after its first step sends only what is left.
+#[tokio::test]
+async fn a_repoint_started_again_sends_only_what_is_left() {
+    let network = Upgraded::deploy().await;
+    let targets = &network.first[..3];
+    network.repoint(&targets[..1]).await.expect("the first");
+    let sent = network.sent().await;
+    network.repoint(targets).await.expect("the rest");
+    assert_eq!(network.sent().await, sent + 2);
+    assert_eq!(network.running().await[..3], *targets);
+}
+
+/// Only a published release's code of that very contract, built for that
+/// network, goes behind a proxy.
+#[tokio::test]
+async fn repoint_refuses_any_other_code() {
+    let network = Upgraded::deploy().await;
+    let escrow = |implementation| apply::Target {
+        component: apply::Upgrade::HandleEscrow,
+        implementation,
+    };
+
+    let empty = network.refusal(escrow(Address::repeat_byte(0x77))).await;
+    assert!(empty.contains("has no code"), "got: {empty}");
+
+    let registry = network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::IdentityRegistry)
+        .unwrap();
+    let other = network.refusal(escrow(registry.implementation)).await;
+    assert!(
+        other.contains("HandleEscrow of no published release"),
+        "got: {other}"
+    );
+
+    // The escrow's own code, one byte off.
+    let provider = network.provider();
+    let own = network
+        .first
+        .iter()
+        .find(|t| t.component == apply::Upgrade::HandleEscrow)
+        .unwrap()
+        .implementation;
+    let mut code = provider.get_code_at(own).await.unwrap().to_vec();
+    *code.last_mut().unwrap() ^= 1;
+    provider.anvil_set_code(own, code.into()).await.unwrap();
+    let changed = network.refusal(escrow(own)).await;
+    assert!(changed.contains("no published release"), "got: {changed}");
+
+    // The splitter's own code, paying from another registry.
+    let stack = Stack {
+        identity_registry: Address::repeat_byte(0x99),
+        ..network.cfg.contracts.stack().unwrap()
+    };
+    let code = network
+        .cfg
+        .splitter()
+        .unwrap()
+        .unwrap()
+        .implementation(&Artifacts::embedded(), &stack)
+        .unwrap();
+    let signer: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
+    let wallet = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(signer))
+        .connect_http(network.anvil.endpoint_url());
+    let elsewhere = deploy_contract_from(&wallet, code, "splitter", None)
+        .await
+        .expect("deploys");
+    let foreign = network
+        .refusal(apply::Target {
+            component: apply::Upgrade::ReferralSplitter,
+            implementation: elsewhere,
+        })
+        .await;
+    assert!(foreign.contains("no published release"), "got: {foreign}");
+}
+
+/// A component named twice, or a signer that owns no proxy, sends nothing.
+#[tokio::test]
+async fn repoint_refuses_a_double_name_and_another_signer() {
+    let network = Upgraded::deploy().await;
+    let twice = network.refusal(network.second[0]).await;
+    assert!(twice.contains("named twice"), "got: {twice}");
+
+    // The canonical anvil account #1 key. Public test material, not a secret.
+    let other = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
+    let error = network
+        .repoint_as(other, &network.first[..1])
+        .await
+        .expect_err("it owns no proxy");
+    assert!(format!("{error:#}").contains("is owned by"), "{error:#}");
+}
+
+/// The escrow's registry moves in the block that repoints it: the run stops
+/// there, and names the setting.
+#[tokio::test]
+async fn repoint_stops_at_a_setting_that_moved() {
+    let network = Upgraded::deploy().await;
+    let at = |wanted| {
+        *network
+            .first
+            .iter()
+            .find(|t| t.component == wanted)
+            .unwrap()
+    };
+    let escrow = network.proxy(apply::Upgrade::HandleEscrow);
+    let provider = network.provider();
+    // A write between two blocks shows from the next one on.
+    provider
+        .anvil_set_storage_at(
+            escrow,
+            escrow_registry_slot(),
+            B256::left_padding_from(&[0x99; 20]),
+        )
+        .await
+        .expect("anvil_setStorageAt");
+    let sent = network.sent().await;
+    let error = network
+        .repoint(&[
+            at(apply::Upgrade::HandleEscrow),
+            at(apply::Upgrade::NotaryService),
+        ])
+        .await
+        .expect_err("the registry moved");
+    assert!(
+        format!("{error:#}").contains("registry() moved"),
+        "{error:#}"
+    );
+    assert_eq!(network.sent().await, sent + 1, "the run stopped there");
+}
+
 /// An existing stack upgraded and given its splitter through an endpoint
 /// whose `latest` state is one block behind the head, as a load-balanced RPC
 /// answers from a backend that has not seen the newest block: apply reads

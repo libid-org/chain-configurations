@@ -35,8 +35,14 @@
 
 mod entry_point;
 mod funding;
+mod repoint;
 mod safes;
 mod splitter;
+
+pub use repoint::{
+    Repoint,
+    Target,
+};
 
 use std::{
     collections::BTreeMap,
@@ -62,7 +68,10 @@ use alloy::{
     },
     rpc::{
         client::ClientBuilder,
-        types::TransactionRequest,
+        types::{
+            TransactionReceipt,
+            TransactionRequest,
+        },
     },
     sol_types::{
         SolCall,
@@ -172,7 +181,7 @@ pub enum Upgrade {
 
 impl Upgrade {
     /// The proxy's `[contracts]` key.
-    fn contracts_key(self) -> &'static str {
+    pub fn contracts_key(self) -> &'static str {
         match self {
             Self::NotaryService => "notary_service",
             Self::ProofVerifier => "ceremony_proof_verifier",
@@ -189,7 +198,7 @@ impl Upgrade {
     }
 
     /// The compiled contract whose implementation is redeployed.
-    fn contract(self) -> &'static str {
+    pub fn contract(self) -> &'static str {
         match self {
             Self::NotaryService => "NotaryService",
             Self::ProofVerifier => "CeremonyProofVerifier",
@@ -1508,9 +1517,22 @@ impl<'a> Applier<'a> {
             Some(self.sender),
         )
         .await?;
+        self.point(upgrade, proxy, new_impl).await?;
+        Ok(new_impl)
+    }
+
+    /// Point `proxy` to `implementation`. A proxy whose EIP-1967 slot does not
+    /// show it afterwards is an error.
+    async fn point(
+        &self,
+        component: Upgrade,
+        proxy: Address,
+        implementation: Address,
+    ) -> Result<TransactionReceipt> {
+        let contract = component.contract();
         let receipt = send_once!(
             IUUPSUpgradeable::new(proxy, &self.provider)
-                .upgradeToAndCall(new_impl, Bytes::new()),
+                .upgradeToAndCall(implementation, Bytes::new()),
             format!("{contract}.upgradeToAndCall"),
             &self.provider,
             self.sender
@@ -1519,13 +1541,13 @@ impl<'a> Applier<'a> {
             .provider
             .implementation_of(proxy, receipt.block())
             .await?;
-        if found != new_impl {
+        if found != implementation {
             bail!(
                 "{contract} at {proxy:#x} runs {found:#x} after upgradeToAndCall, not \
-                 the new implementation {new_impl:#x}"
+                 {implementation:#x}"
             );
         }
-        Ok(new_impl)
+        Ok(receipt)
     }
 
     /// Run the `--upgrade`s that name the proxy under `[contracts].<key>`.

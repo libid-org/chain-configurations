@@ -28,6 +28,7 @@ pub mod funding;
 pub mod names;
 pub mod plan;
 pub mod platforms;
+pub mod releases;
 pub mod rpc;
 pub mod safes;
 pub mod signer;
