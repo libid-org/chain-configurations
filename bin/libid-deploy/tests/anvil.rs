@@ -24,6 +24,7 @@ use std::{
         PathBuf,
     },
     process::Command,
+    sync::mpsc,
     time::Duration,
 };
 
@@ -134,7 +135,16 @@ use skewed_rpc::{
     Skew,
     SkewedRpc,
 };
-use tokio::time::timeout;
+use tokio::{
+    task::spawn_blocking,
+    time::{
+        advance,
+        pause,
+        resume,
+        sleep,
+        timeout,
+    },
+};
 
 // The canonical anvil account #0 key. Public test material, not a secret.
 const ANVIL_KEY: &str =
@@ -3819,15 +3829,20 @@ async fn repoint_waits_for_a_receipt_only_so_long() {
             .unwrap()
             == sent
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            sleep(Duration::from_millis(20)).await;
         }
-        // With the clock stopped no new call starts, and one that is out ends.
-        tokio::time::pause();
-        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(500)))
-            .await
-            .unwrap();
-        tokio::time::advance(Duration::from_secs(300)).await;
-        tokio::time::resume();
+        // The clock stands while a blocking task runs, so the run starts no
+        // new call; one that is out is answered before these.
+        pause();
+        let (ends, end) = mpsc::channel::<()>();
+        let stands = spawn_blocking(move || end.recv());
+        for _ in 0..3 {
+            network.sent().await;
+        }
+        advance(Duration::from_secs(300)).await;
+        resume();
+        drop(ends);
+        let _closed = stands.await.unwrap();
     };
     let both = async { tokio::join!(network.repoint(&targets), pending) };
     let (ended, ()) = timeout(Duration::from_secs(330), both)
