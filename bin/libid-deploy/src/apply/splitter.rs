@@ -11,7 +11,7 @@ use libid_contracts::{
         identity::IdentityRegistry,
         referral::ReferralSplitter,
     },
-    send_with_nonce_retry,
+    send_once,
 };
 
 use super::{
@@ -130,24 +130,21 @@ impl Applier<'_> {
         for change in changes {
             let label = format!("ReferralSplitter.{change}");
             match change {
-                Change::Treasury(treasury) => send_with_nonce_retry!(
+                Change::Treasury(treasury) => send_once!(
                     contract.setTreasury(treasury),
                     label,
                     &self.provider,
                     self.sender
                 )?,
-                Change::Share(share_bps) => send_with_nonce_retry!(
+                Change::Share(share_bps) => send_once!(
                     contract.setShare(share_bps),
                     label,
                     &self.provider,
                     self.sender
                 )?,
-                Change::Fee(fee) => send_with_nonce_retry!(
-                    contract.setFee(fee),
-                    label,
-                    &self.provider,
-                    self.sender
-                )?,
+                Change::Fee(fee) => {
+                    send_once!(contract.setFee(fee), label, &self.provider, self.sender)?
+                }
             };
         }
         tracing::info!(%calls, "ReferralSplitter settings converged");

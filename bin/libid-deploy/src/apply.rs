@@ -102,7 +102,7 @@ use libid_contracts::{
         CREATE2_DEPLOYER_FUNDING_WEI,
     },
     landed::Landed,
-    send_with_nonce_retry,
+    send_once,
     Artifacts,
 };
 
@@ -699,7 +699,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("NotaryService.fee read failed: {e}"))?;
         if on_chain_fee != notary_fee {
-            send_with_nonce_retry!(
+            send_once!(
                 service.setFee(notary_fee),
                 "NotaryService.setFee",
                 &self.provider,
@@ -717,7 +717,7 @@ impl<'a> Applier<'a> {
                     anyhow!("NotaryService.feeRecipient read failed: {e}")
                 })?;
             if on_chain_recipient != recipient {
-                send_with_nonce_retry!(
+                send_once!(
                     service.setFeeRecipient(recipient),
                     "NotaryService.setFeeRecipient",
                     &self.provider,
@@ -762,7 +762,7 @@ impl<'a> Applier<'a> {
         if on_chain == trusted {
             return Ok(());
         }
-        let receipt = send_with_nonce_retry!(
+        let receipt = send_once!(
             service.setNotary(key, trusted),
             "NotaryService.setNotary",
             &self.provider,
@@ -860,7 +860,7 @@ impl<'a> Applier<'a> {
                 anyhow!("IdentityRegistry.proofVerifier read failed: {e}")
             })?;
         if wired != proof_verifier {
-            send_with_nonce_retry!(
+            send_once!(
                 registry.setProofVerifier(proof_verifier),
                 "IdentityRegistry.setProofVerifier",
                 &self.provider,
@@ -967,7 +967,7 @@ impl<'a> Applier<'a> {
                 anyhow!("{}.notaryService read failed: {e}", list.contract)
             })?;
         if roots_notary != notary_service {
-            send_with_nonce_retry!(
+            send_once!(
                 roots.setNotaryService(notary_service),
                 format!("{}.setNotaryService", list.contract),
                 &self.provider,
@@ -1070,7 +1070,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending != desired {
-            send_with_nonce_retry!(
+            send_once!(
                 contract.transferOwnership(desired),
                 "LibidFactory.transferOwnership",
                 &self.provider,
@@ -1142,7 +1142,7 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending == sender {
-            send_with_nonce_retry!(
+            send_once!(
                 contract.acceptOwnership(),
                 "LibidFactory.acceptOwnership",
                 &self.provider,
@@ -1199,7 +1199,7 @@ impl<'a> Applier<'a> {
             name: name.to_string(),
             creationCode: creation_code,
         };
-        send_with_nonce_retry!(
+        send_once!(
             RawCallBuilder::new_raw(&self.provider, Bytes::from(call.abi_encode()))
                 .to(factory),
             format!("factory deploy of {name}"),
@@ -1382,7 +1382,7 @@ impl<'a> Applier<'a> {
             verifier.notaryService().call().await.map_err(|e| {
                 anyhow!("{}.notaryService read failed: {e}", platform.label)
             })?;
-        send_with_nonce_retry!(
+        send_once!(
             verifier.setTrustRoots(notary, circuit),
             format!("{}.setTrustRoots", platform.label),
             &self.provider,
@@ -1420,7 +1420,7 @@ impl<'a> Applier<'a> {
         if wired == jwt_roots {
             return Ok(());
         }
-        send_with_nonce_retry!(
+        send_once!(
             verifier.setJwtRoots(jwt_roots),
             format!("{}.setJwtRoots", platform.contract()),
             &self.provider,
@@ -1458,7 +1458,7 @@ impl<'a> Applier<'a> {
         if registered == proxy {
             return Ok(());
         }
-        send_with_nonce_retry!(
+        send_once!(
             version_set.setVerifier(platform_id, LAUNCH_VERIFIER_VERSION, proxy),
             format!("CeremonyProofVerifier.setVerifier({})", platform.label),
             &self.provider,
@@ -1509,7 +1509,7 @@ impl<'a> Applier<'a> {
             Some(self.sender),
         )
         .await?;
-        let receipt = send_with_nonce_retry!(
+        let receipt = send_once!(
             IUUPSUpgradeable::new(proxy, &self.provider)
                 .upgradeToAndCall(new_impl, Bytes::new()),
             format!("{contract}.upgradeToAndCall"),
