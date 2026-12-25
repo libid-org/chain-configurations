@@ -119,6 +119,40 @@ enum Command {
         #[arg(long)]
         fund: bool,
     },
+    /// Point proxies to implementations that already stand on the chain, one
+    /// transaction each, and deploy nothing. Each address must hold a
+    /// published release's code of that very contract. All are checked before
+    /// the first is sent; one that runs its implementation already is left,
+    /// so a run that broke off can be started again.
+    Repoint {
+        /// Path to the network TOML file.
+        #[arg(long)]
+        network: PathBuf,
+        #[command(flatten)]
+        rpc: Rpc,
+        /// Signer spec, as for `apply`: the owner of every proxy named.
+        #[arg(long)]
+        signer: Option<String>,
+        /// Comma-separated `<component>=<address>`, in the order to send
+        /// them: a component by its `apply --upgrade` name, and the address
+        /// of the implementation it is to run.
+        #[arg(long, value_delimiter = ',', required = true)]
+        to: Vec<apply::Target>,
+        /// Proceed without the interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// Waits for the operator's yes. Any other answer is an error.
+fn confirm() -> Result<()> {
+    println!("Type 'yes' to continue:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if line.trim() != "yes" {
+        bail!("aborted — nothing was sent");
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -216,12 +250,7 @@ async fn main() -> Result<()> {
                     rpc.describe(),
                     signer.describe()
                 );
-                println!("Type 'yes' to continue:");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                if line.trim() != "yes" {
-                    bail!("aborted — nothing was sent");
-                }
+                confirm()?;
             }
 
             let opts = apply::Options {
@@ -234,6 +263,35 @@ async fn main() -> Result<()> {
                 .run(&network)
                 .await?;
             print!("{}", summary.render());
+        }
+        Command::Repoint {
+            network,
+            rpc,
+            signer,
+            to,
+            yes,
+        } => {
+            let cfg = NetworkConfig::load(&network)?;
+            let rpc = RpcEndpoint::resolve(&cfg, rpc.rpc_url.as_deref())?;
+            let spec = signer.unwrap_or_else(|| cfg.aws.kms_deployer.clone());
+            let signer = SignerSource::from_spec(&spec)?;
+            let repoint =
+                Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
+                    .await?
+                    .repoint(&to)
+                    .await?;
+            println!(
+                "Repoint on {}, chain {} at {} via {}:",
+                cfg.network.name,
+                cfg.network.chain_id,
+                rpc.describe(),
+                signer.describe()
+            );
+            print!("{}", repoint.render());
+            if !yes {
+                confirm()?;
+            }
+            repoint.send().await?;
         }
     }
     Ok(())
