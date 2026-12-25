@@ -54,10 +54,14 @@ run-name: >-
 # download with any other. On a network signed by any key but the testnet
 # deployer's, the guard also requires the tag's commit on main and verifies
 # the asset's provenance attestation: `release.yml` built those bytes from
-# that commit at that tag. A branch build, and a
-# `contracts_ref` (a commit on libid-contracts main), run only on a network
-# whose file signs with the testnet deployer key: the guard refuses them
-# anywhere else.
+# that commit at that tag.
+#
+# A CHAIN CHANGES BY A RELEASE ALONE, a testnet's too. A branch build, and a
+# `contracts_ref` (a commit on libid-contracts main), run in `mode: plan`
+# only, on a network whose file signs with the testnet deployer key. The guard
+# refuses them with `mode: apply` before an approval is asked for, and the
+# apply job refuses them again (.github/may-apply.sh). A branch is tried on a
+# local node or a local fork: README.md, "Trying a branch".
 
 on:
   workflow_dispatch:
@@ -88,7 +92,7 @@ on:
         type: boolean
         default: false
       source:
-        description: "Where the libid-deploy binary comes from: a release asset, or a build of the dispatched branch (testnet deployer key only)"
+        description: "Where the libid-deploy binary comes from: a release asset, or, with mode: plan, a build of the dispatched branch (testnet deployer key only)"
         type: choice
         options: [release, branch]
         default: release
@@ -97,7 +101,7 @@ on:
         type: string
         default: ""
       contracts_ref:
-        description: "With source: branch, a commit on libid-contracts main (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
+        description: "With mode: plan and source: branch, a commit on libid-contracts main (40-hex SHA) to build against instead of the crates.io release (testnet deployer key only)"
         type: string
         default: ""
 
@@ -158,8 +162,7 @@ jobs:
           TESTNET_KEY: alias/libid-testnet-deployer
         run: |
           set -euo pipefail
-          [ "$MODE" != apply ] || [ "$GITHUB_REF" = refs/heads/main ] ||
-            { echo "::error::mode: apply runs only from main, not $GITHUB_REF; dispatch mode: plan from a branch"; exit 1; }
+          bash .github/may-apply.sh
           file="networks/$NETWORK.toml"
           [ -s "$file" ] || { echo "::error::$file is missing or empty"; exit 1; }
           key=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["aws"]["kms_deployer"])' "$file")
@@ -282,21 +285,18 @@ jobs:
             { echo "::error::the $RELEASE asset reports \"$reported\", not \"libid-deploy ${RELEASE#v}\""; exit 1; }
           echo "libid-deploy $RELEASE, $ASSET sha256 $SHA256"
 
-      - &rust_toolchain
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         if: inputs.source == 'branch'
         with:
           toolchain: 1.97.1
-      - &rust_cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: inputs.source == 'branch'
       # ── Optionally, an unreleased libid-contracts commit ───────────────
       # The crate embeds forge artifacts that are generated, not committed,
       # so a git dependency cannot build: the commit is checked out, built
       # and vendored here, and cargo patches the registry crate to it. The
       # guard job has checked the ref's form and that the network allows it.
-      - &contracts_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.contracts_ref != ''
         with:
           repository: libid-org/libid-contracts
@@ -304,8 +304,7 @@ jobs:
           path: libid-contracts
           submodules: recursive
           persist-credentials: false
-      - &foundry_contracts
-        id: foundry_contracts
+      - id: foundry_contracts
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         if: inputs.contracts_ref != ''
         continue-on-error: true
@@ -313,21 +312,17 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
       # foundryup takes a status such as HTTP 618 on a release file as final, and
       # GitHub serves the file again within minutes: one more install after a pause.
-      - &foundry_contracts_wait
-        name: Wait before installing Foundry again
+      - name: Wait before installing Foundry again
         if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         run: sleep 60
-      - &foundry_contracts_retry
-        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
+      - uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
         if: inputs.contracts_ref != '' && steps.foundry_contracts.outcome == 'failure'
         with:
           version: ${{ env.FOUNDRY_VERSION }}
-      - &foundry_contracts_check
-        name: Check the Foundry binaries
+      - name: Check the Foundry binaries
         if: inputs.contracts_ref != ''
         run: printf '%s  %s\n' "$FOUNDRY_SHA256_FORGE" "$(command -v forge)" "$FOUNDRY_SHA256_CAST" "$(command -v cast)" | sha256sum --check --strict
-      - &vendor_contracts
-        name: Vendor the libid-contracts artifacts
+      - name: Vendor the libid-contracts artifacts
         if: inputs.contracts_ref != ''
         working-directory: libid-contracts
         env:
@@ -338,8 +333,7 @@ jobs:
           ./scripts/vendor-artifacts.sh
           echo "- libid-contracts $CONTRACTS_REF" >> "$GITHUB_STEP_SUMMARY"
 
-      - &build_branch
-        name: Build libid-deploy from this branch
+      - name: Build libid-deploy from this branch
         if: inputs.source == 'branch'
         env:
           CONTRACTS_REF: ${{ inputs.contracts_ref }}
@@ -417,11 +411,18 @@ jobs:
       name: ${{ inputs.network }}
     # The RPC_URL secret, the endpoint of every chain call in this job, is in
     # the env of the two steps that call the chain alone: the balance check
-    # and Apply. The checkouts, installs and build before them never hold it.
+    # and Apply. The checkout, download and installs before them never hold it.
     env:
       NETWORK_FILE: networks/${{ inputs.network }}.toml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Refuse anything but a release
+        env:
+          MODE: ${{ inputs.mode }}
+          SOURCE: ${{ inputs.source }}
+          CONTRACTS_REF: ${{ inputs.contracts_ref }}
+        run: bash .github/may-apply.sh
 
       # ── Read what the run needs out of the network file ────────────────
       - name: Load network config
@@ -448,15 +449,6 @@ jobs:
           echo "endpoint: the RPC_URL secret of the ${{ inputs.network }} environment"
 
       - *download
-      - *rust_toolchain
-      - *rust_cache
-      - *contracts_checkout
-      - *foundry_contracts
-      - *foundry_contracts_wait
-      - *foundry_contracts_retry
-      - *foundry_contracts_check
-      - *vendor_contracts
-      - *build_branch
 
       # `cast` derives the deployer address from the KMS public key below. It installs
       # before the AWS credentials, so no installer code runs with them.
