@@ -35,6 +35,7 @@ use alloy::{
         AnvilInstance,
     },
     primitives::{
+        bytes,
         keccak256,
         utils::Unit,
         Address,
@@ -2237,6 +2238,52 @@ async fn the_plan_names_what_the_chains_evm_lacks() {
                 "{hardfork}: {}",
                 line.detail
             );
+        }
+    }
+}
+
+/// A chain that answers a small call to a precompile and refuses one of the
+/// size or the gas that a proof needs is told apart from one that has it.
+#[tokio::test]
+async fn the_plan_names_a_precompile_too_small_for_a_proof() {
+    // Answers as the precompile does up to a length, and fails past it.
+    let one_pair = bytes!("3660c010601157600160005260206000f35bfe");
+    let small_numbers = bytes!("36606310601157600460005360016000f35bfe");
+    let at = Address::with_last_byte;
+    let few_gas = ["--hardfork", "cancun", "--gas-limit", "100000"];
+    // Its rules lack both precompiles, so what stands at their addresses runs.
+    let before_both = ["--hardfork", "homestead"];
+    for (args, codes, named) in [
+        (&few_gas[..], vec![], vec!["BN254 pairing"]),
+        (
+            &before_both[..],
+            vec![(at(8), one_pair), (at(5), small_numbers)],
+            vec!["BN254 pairing", "MODEXP"],
+        ),
+    ] {
+        let anvil = anvil_builder()
+            .args(args)
+            .try_spawn()
+            .expect("anvil spawns");
+        let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+        for (address, code) in codes {
+            provider
+                .anvil_set_code(address, code)
+                .await
+                .expect("anvil_setCode");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+        let cfg = NetworkConfig::load(&path).expect("config loads");
+        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let line = plan
+            .items
+            .iter()
+            .find(|item| item.component == "network.evm")
+            .expect("the plan has the line");
+        assert_eq!(line.status, Status::Warn, "{args:?}: {}", line.detail);
+        for feature in named {
+            assert!(line.detail.contains(feature), "{args:?}: {}", line.detail);
         }
     }
 }

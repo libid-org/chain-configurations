@@ -20,8 +20,9 @@ The model is DECLARATIVE:
    (DEPLOY — apply would put it at exactly the declared address). A wrong
    declared address never gets that far: it fails validation at load.
    The line `network.evm` is WARN when the chain lacks an instruction or a
-   precompile the contracts use, and names it: the code still deploys
-   there, and fails at the first call that needs it.
+   precompile the contracts use, or refuses one the size or the gas that a
+   proof needs, and names it: the code still deploys there, and fails at
+   the first call that needs it.
 4. `libid-deploy apply` deploys whatever the CHAIN lacks, re-sends the
    idempotent configuration, and performs explicitly requested upgrades.
    It **never rewrites the file** — after an apply the config is
