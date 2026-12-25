@@ -7,7 +7,7 @@ use anyhow::{
 };
 use libid_contracts::{
     factory::CREATE2_DEPLOYER,
-    send_with_nonce_retry,
+    send_once,
 };
 
 use super::Applier;
@@ -30,7 +30,7 @@ impl Applier<'_> {
             tracing::info!(%address, ?release, "EntryPoint present");
             return Ok(());
         }
-        send_with_nonce_retry!(
+        send_once!(
             RawCallBuilder::new_raw(&self.provider, release.deploy_input()?)
                 .to(CREATE2_DEPLOYER),
             format!("{COMPONENT} CREATE2 deploy"),

@@ -6,7 +6,7 @@ use anyhow::{
     bail,
     Result,
 };
-use libid_contracts::send_with_nonce_retry;
+use libid_contracts::send_once;
 
 use super::Applier;
 use crate::{
@@ -84,7 +84,7 @@ impl Applier<'_> {
         let component = format!("safes.{}", safe.name);
         if !self.code_present(address).await? {
             let factory = ISafeProxyFactory::new(PROXY_FACTORY, &self.provider);
-            send_with_nonce_retry!(
+            send_once!(
                 factory.call_builder(&safe.create_call()),
                 format!("SafeProxyFactory.createProxyWithNonce({})", safe.name),
                 &self.provider,
@@ -121,7 +121,7 @@ impl Applier<'_> {
         }
 
         let exec = safe.exec_batch(&current.calls_to(&declared));
-        send_with_nonce_retry!(
+        send_once!(
             ISafe::new(address, &self.provider).call_builder(&exec),
             format!("Safe.execTransaction({})", safe.name),
             &self.provider,
