@@ -589,6 +589,35 @@ registry in the same run: `plan` shows `identity_registry.fee_call` as WARN
 until it does, and apply refuses the splitter without `--upgrade
 identity-registry`.
 
+### Pointing a proxy to code that already stands
+
+`apply --upgrade` deploys an implementation. `repoint` deploys nothing: it
+points each named proxy to an implementation that is on the chain, in one
+transaction each and in the order they are named.
+
+```sh
+cargo run -- repoint --network networks/eden-testnet.toml \
+  --to handle-escrow=0x<implementation>,x-platform-verifier=0x<implementation>
+```
+
+Before the first transaction it checks every one, and refuses the whole run
+for one that fails: the file declares the component, its address is a proxy
+that the signer owns, and the code at the new address is that contract's from
+a published `libid-contracts` release from 0.19.0 on, byte for byte, built for
+that address and, for the splitter, for this network's registry and escrow. It
+then prints each proxy with its implementation, the new one and the releases
+that carry it, and asks for a `yes`. After each transaction it reads the
+implementation back and compares the proxy's settings with the block before;
+at a difference it stops. A proxy that runs its implementation already gets no
+transaction, so a run that broke off is started again as it was.
+
+It does not compare storage layouts: name an implementation that the proxy
+ran before, or one that an upgrade put there.
+
+`bin/libid-deploy/releases.toml` holds the hash of each release's code. A bump
+of `libid-contracts` adds that release to it: `cargo run --example releases`
+writes it from the published crates.
+
 For anvil rehearsal the local dev config names anvil #0 as `deployer` and
 `owner` alike, so the local signer owns the factory from genesis and no
 handover happens. A rehearsal of a handover sets a different `owner`:
