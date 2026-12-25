@@ -86,6 +86,9 @@ pub enum Skew {
     /// just confirmed. The latest block it names is that block too. A read
     /// at a named block is answered there.
     LatestBehind,
+    /// The first `eth_blockNumber` names the block before the head, as a
+    /// backend does that has not seen the newest one.
+    NumberBehind,
     /// `eth_estimateGas` answers half the gas the transaction needs, so it
     /// is mined and runs out of gas.
     HalfGasEstimate,
@@ -286,6 +289,15 @@ impl Upstream {
             .raw_request_dyn(call.method.clone().into(), &params)
             .await
         {
+            Ok(result)
+                if matches!(self.skew, Skew::NumberBehind)
+                    && call.method == "eth_blockNumber"
+                    && self.among_first(1) =>
+            {
+                let head: U64 = serde_json::from_str(result.get()).expect("a number");
+                let behind = to_raw_value(&(head - U64::from(1)));
+                ResponsePayload::Success(behind.expect("the number serializes"))
+            }
             Ok(result) => ResponsePayload::Success(self.skewed(&call.method, result)),
             Err(RpcError::ErrorResp(error)) => ResponsePayload::Failure(error),
             Err(e) => panic!("upstream {}: {e}", call.method),
