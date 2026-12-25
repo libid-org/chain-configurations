@@ -131,7 +131,6 @@ use crate::{
         DevChain,
         RpcEndpoint,
     },
-    send_once::SendOnce,
     signer::SignerSource,
     splitter::Version,
 };
@@ -405,7 +404,7 @@ impl<'a> Applier<'a> {
                     cfg.network.max_fee_per_gas,
                 ))
                 .layer(landed.clone())
-                .layer(SendOnce::around(Landed::retry())),
+                .layer(Landed::retry()),
         );
         let provider = ProviderBuilder::new()
             .wallet(wallet)
