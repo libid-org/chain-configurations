@@ -638,7 +638,9 @@ apply initiates it and, on anvil, completes it by impersonation.
 `.github/workflows/apply.yml`, manual only (`workflow_dispatch`):
 
 1. Inputs: `network` (choice), `mode` (`plan` default / `apply`), `upgrade`
-   (comma list), `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
+   (comma list), `repoint` (comma list of `<component>=<implementation>`:
+   the run points these proxies to code that already stands, and applies
+   nothing), `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
    each `[funding.<name>]` address on a funded chain), `source`
    (`release` downloads the binary of the tag named in `release`; `branch`,
    for a plan alone, builds with cargo), `release` (with `release`: the tag, such as
@@ -649,7 +651,8 @@ apply initiates it and, on anvil, completes it by impersonation.
    or AWS credential. `mode: apply` runs only from main and only a release,
    on every network, the testnets too: `.github/may-apply.sh` refuses
    `source: branch` and `contracts_ref`, here and once more in the `apply`
-   job. A plan takes both on a network whose `aws.kms_deployer` is
+   job. In both modes it refuses a `repoint` that is no such list or comes
+   with `upgrade`, `confirm_fresh_deploy` or `fund`. A plan takes both on a network whose `aws.kms_deployer` is
    `alias/libid-testnet-deployer`; how a branch's apply is tried is in
    [Trying a branch](#trying-a-branch).
    `source: release` needs a `release` tag that exists. The guard reads
@@ -662,7 +665,8 @@ apply initiates it and, on anvil, completes it by impersonation.
 3. A `plan` job, always, with no environment, no AWS role and no secret:
    it validates the file against the chain id its public `rpc_url` reports
    and runs `plan` through that endpoint, so a dispatch from any branch can
-   plan any network. The plan renders into the step summary.
+   plan any network. With `repoint` it also runs `repoint --dry-run`, which
+   shows what the apply job would send. Both render into the step summary.
 4. With `mode: apply`, an `apply` job in the network's
    environment assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region
    parsed from the network file; the role trusts this workflow on main
@@ -670,8 +674,8 @@ apply initiates it and, on anvil, completes it by impersonation.
 5. KMS preflight before any transaction: `describe-key` must report an
    enabled `ECC_SECG_P256K1`/`SIGN_VERIFY` key, the address derived from
    `get-public-key` via `cast keccak` must equal `accounts.deployer`, the
-   address the plan read, and its balance must be nonzero. Then `apply`
-   runs through the environment's `RPC_URL` secret and renders into the
+   address the plan read, and its balance must be nonzero. Then `apply`,
+   or `repoint`, runs through the environment's `RPC_URL` secret and renders into the
    step summary.
 6. There is **no write-back and no PR step**: the file already declares
    every canonical address, so an apply discovers nothing to record — a

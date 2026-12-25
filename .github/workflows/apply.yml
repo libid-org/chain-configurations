@@ -1,12 +1,13 @@
 name: Apply
-# GitHub shows a run's title and not its inputs, so the title names them. `release`, `upgrade` and `contracts_ref` are
-# free text, which the guard job checks only once the run has its title, so they are not quoted in it.
+# GitHub shows a run's title and not its inputs, so the title names them. `release`, `upgrade`, `repoint` and
+# `contracts_ref` are free text, which the guard job checks only once the run has its title, so they are not quoted in it.
 run-name: >-
-  ${{ format('{0}: {1}{2}{3}{4}{5} at {6}',
+  ${{ format('{0}: {1}{2}{3}{4}{5}{6} at {7}',
   inputs.network,
   inputs.mode,
   inputs.source == 'branch' && ', built from the branch' || '',
   inputs.upgrade != '' && ', upgrade' || '',
+  inputs.repoint != '' && ', repoint' || '',
   inputs.confirm_fresh_deploy && ', fresh deploy' || '',
   inputs.fund && ', fund' || '',
   github.sha) }}
@@ -80,6 +81,10 @@ on:
         default: plan
       upgrade:
         description: "Comma list to explicitly upgrade: notary-service, proof-verifier, identity-registry, handle-escrow, google-jwt-roots, telegram-jwt-roots, x-platform-verifier, github-platform-verifier, google-platform-verifier, telegram-platform-verifier, referral-splitter"
+        type: string
+        default: ""
+      repoint:
+        description: "Instead of an apply: comma list of <component>=<implementation>, each proxy to code that already stands on the chain and that it ran before. Deploys nothing."
         type: string
         default: ""
       confirm_fresh_deploy:
@@ -157,6 +162,9 @@ jobs:
           RELEASE: ${{ inputs.release }}
           CONTRACTS_REF: ${{ inputs.contracts_ref }}
           MODE: ${{ inputs.mode }}
+          REPOINT: ${{ inputs.repoint }}
+          # Whether the run also asks for what an apply alone does.
+          WITH_APPLY: ${{ inputs.upgrade != '' || inputs.confirm_fresh_deploy || inputs.fund }}
           TESTNET_KEY: alias/libid-testnet-deployer
         run: |
           set -euo pipefail
@@ -358,6 +366,8 @@ jobs:
       # runs up to five times, the pause doubling from 30 s, while its failure
       # names HTTP 429; any other failure ends the step at once.
       - name: Plan
+        env:
+          REPOINT: ${{ inputs.repoint }}
         run: |
           set -euo pipefail
           retry_429() {
@@ -381,6 +391,11 @@ jobs:
           retry_429 ./libid-deploy validate --network "$NETWORK_FILE" --check-rpc
           retry_429 ./libid-deploy plan --network "$NETWORK_FILE"
           cp /tmp/out.txt /tmp/plan.txt
+          # What the apply job would send, for the approver to read.
+          if [ -n "$REPOINT" ]; then
+            retry_429 ./libid-deploy repoint --network "$NETWORK_FILE" --to "$REPOINT" --dry-run
+            cat /tmp/out.txt >> /tmp/plan.txt
+          fi
           {
             echo "### Plan — ${{ inputs.network }}"
             echo '```'
@@ -418,6 +433,8 @@ jobs:
           MODE: ${{ inputs.mode }}
           SOURCE: ${{ inputs.source }}
           CONTRACTS_REF: ${{ inputs.contracts_ref }}
+          REPOINT: ${{ inputs.repoint }}
+          WITH_APPLY: ${{ inputs.upgrade != '' || inputs.confirm_fresh_deploy || inputs.fund }}
         run: bash .github/may-apply.sh
 
       # ── Read what the run needs out of the network file ────────────────
@@ -526,6 +543,7 @@ jobs:
           AWS_REGION: ${{ steps.cfg.outputs.aws_region }}
           RPC_URL: ${{ secrets.RPC_URL }}
           UPGRADE: ${{ inputs.upgrade }}
+          REPOINT: ${{ inputs.repoint }}
           CONFIRM_FRESH: ${{ inputs.confirm_fresh_deploy }}
           FUND: ${{ inputs.fund }}
         run: |
@@ -536,7 +554,12 @@ jobs:
           [ -n "$UPGRADE" ] && args+=(--upgrade "$UPGRADE")
           [ "$CONFIRM_FRESH" = "true" ] && args+=(--confirm-fresh-deploy)
           [ "$FUND" = "true" ] && args+=(--fund)
-          ./libid-deploy apply "${args[@]}" 2>&1 | redact | tee /tmp/apply.log
+          command=apply
+          if [ -n "$REPOINT" ]; then
+            command=repoint
+            args+=(--to "$REPOINT")
+          fi
+          ./libid-deploy "$command" "${args[@]}" 2>&1 | redact | tee /tmp/apply.log
           {
             echo "### Apply — ${{ inputs.network }}"
             echo '```'
