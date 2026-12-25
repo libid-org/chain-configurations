@@ -3505,6 +3505,28 @@ async fn a_repoint_started_again_sends_only_what_is_left() {
     assert_eq!(network.running().await[..3], *targets);
 }
 
+/// A dry run holds no key: it names each step that the deployer's own run
+/// would send, and sends none.
+#[tokio::test]
+async fn a_dry_run_of_repoint_names_each_step_and_sends_none() {
+    let network = Upgraded::deploy().await;
+    let sent = network.sent().await;
+    let shown = Applier::read_only(&network.cfg, &file_rpc(&network.cfg))
+        .await
+        .expect("no signer is asked for")
+        .repoint(&network.first)
+        .await
+        .expect("the declared deployer owns them")
+        .render();
+    for target in &network.first {
+        let step = format!("point {} at", target.component);
+        assert!(shown.contains(&step), "{step}: {shown}");
+        assert!(shown.contains(&format!("-> {:#x}", target.implementation)));
+    }
+    assert_eq!(network.running().await, network.second);
+    assert_eq!(network.sent().await, sent);
+}
+
 /// Only a published release's code of that very contract, built for that
 /// network, goes behind a proxy.
 #[tokio::test]
