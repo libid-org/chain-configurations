@@ -3407,6 +3407,14 @@ impl Upgraded {
         running
     }
 
+    /// The plan as it reads now.
+    async fn plan(&self) -> String {
+        Plan::build(&self.cfg, &file_rpc(&self.cfg))
+            .await
+            .expect("plan")
+            .render()
+    }
+
     /// How many transactions the deployer has sent.
     async fn sent(&self) -> u64 {
         self.provider()
@@ -3475,22 +3483,14 @@ async fn repoint_moves_every_proxy_back_and_forth_and_deploys_nothing() {
         assert_ne!(before.implementation, after.implementation);
     }
 
+    let plan = network.plan().await;
     for targets in [&network.first, &network.second] {
         let sent = network.sent().await;
         network.repoint(targets).await.expect("repoints");
         assert_eq!(&network.running().await, targets);
         assert_eq!(network.sent().await, sent + count);
     }
-    let plan = Plan::build(&network.cfg, &file_rpc(&network.cfg))
-        .await
-        .expect("plan");
-    assert!(
-        plan.items
-            .iter()
-            .all(|item| matches!(item.status, Status::Ok | Status::Skipped)),
-        "{}",
-        plan.render()
-    );
+    assert_eq!(network.plan().await, plan, "nothing else moved");
 }
 
 /// A run that broke off after its first step sends only what is left.
@@ -3584,8 +3584,8 @@ async fn repoint_refuses_a_double_name_and_another_signer() {
     assert!(format!("{error:#}").contains("is owned by"), "{error:#}");
 }
 
-/// The escrow's registry moves in the block that repoints it: the run stops
-/// there, and names the setting.
+/// The escrow's next owner takes it over in the block that repoints it: the
+/// run stops there, and names the setting.
 #[tokio::test]
 async fn repoint_stops_at_a_setting_that_moved() {
     let network = Upgraded::deploy().await;
@@ -3598,15 +3598,27 @@ async fn repoint_stops_at_a_setting_that_moved() {
     };
     let escrow = network.proxy(apply::Upgrade::HandleEscrow);
     let provider = network.provider();
-    // A write between two blocks shows from the next one on.
+    let next: Address = ANVIL_NOTARY.parse().unwrap();
     provider
-        .anvil_set_storage_at(
+        .send_as(
+            ANVIL_OWNER.parse().unwrap(),
             escrow,
-            escrow_registry_slot(),
-            B256::left_padding_from(&[0x99; 20]),
+            HandleEscrow::transferOwnershipCall { newOwner: next },
+            U256::ZERO,
         )
+        .await;
+    // It waits in the pool for the next block. The lowest tip puts it behind
+    // the run's own transaction there.
+    provider.anvil_set_auto_mine(false).await.unwrap();
+    let accept = HandleEscrow::new(escrow, &provider)
+        .acceptOwnership()
+        .from(next)
+        .max_fee_per_gas(ANVIL_MAX_FEE_PER_GAS)
+        .max_priority_fee_per_gas(0)
+        .send()
         .await
-        .expect("anvil_setStorageAt");
+        .expect("the takeover is pooled");
+    provider.anvil_set_auto_mine(true).await.unwrap();
     let sent = network.sent().await;
     let error = network
         .repoint(&[
@@ -3614,12 +3626,10 @@ async fn repoint_stops_at_a_setting_that_moved() {
             at(apply::Upgrade::NotaryService),
         ])
         .await
-        .expect_err("the registry moved");
-    assert!(
-        format!("{error:#}").contains("registry() moved"),
-        "{error:#}"
-    );
+        .expect_err("the owner moved");
+    assert!(format!("{error:#}").contains("owner() moved"), "{error:#}");
     assert_eq!(network.sent().await, sent + 1, "the run stopped there");
+    assert!(accept.get_receipt().await.unwrap().status());
 }
 
 /// An existing stack upgraded and given its splitter through an endpoint
