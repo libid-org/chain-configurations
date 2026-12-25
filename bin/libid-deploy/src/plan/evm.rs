@@ -82,17 +82,21 @@ const PROBES: [Probe; 9] = [
         input: &[],
         answer: &hex!("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     },
-    // 3² mod 5.
+    // The inverse of 2 as a proof's verifier asks for one: 2^(r - 2) mod r,
+    // r the order of BN254's scalar field. A chain may refuse numbers of
+    // this size and still answer small ones.
     Probe {
         feature: "MODEXP",
         precompile: Some(Address::with_last_byte(5)),
         input: &hex!(
-            "0000000000000000000000000000000000000000000000000000000000000001"
-            "0000000000000000000000000000000000000000000000000000000000000001"
-            "0000000000000000000000000000000000000000000000000000000000000001"
-            "030205"
+            "0000000000000000000000000000000000000000000000000000000000000020"
+            "0000000000000000000000000000000000000000000000000000000000000020"
+            "0000000000000000000000000000000000000000000000000000000000000020"
+            "0000000000000000000000000000000000000000000000000000000000000002"
+            "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593efffffff"
+            "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001"
         ),
-        answer: &hex!("04"),
+        answer: &hex!("183227397098d014dc2822db40c0ac2e9419f4243cdcb848a1f0fac9f8000001"),
     },
     // The generator (1, 2) plus the point at infinity.
     Probe {
@@ -117,11 +121,25 @@ const PROBES: [Probe; 9] = [
         ),
         answer: BN254_GENERATOR,
     },
-    // The empty product is one.
+    // e(P, Q) · e(-P, Q) is one: two pairs, as a proof's verifier sends. A
+    // chain may limit the size or the gas and still answer a smaller call.
     Probe {
         feature: "BN254 pairing",
         precompile: Some(Address::with_last_byte(8)),
-        input: &[],
+        input: &hex!(
+            "0000000000000000000000000000000000000000000000000000000000000001"
+            "0000000000000000000000000000000000000000000000000000000000000002"
+            "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2"
+            "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed"
+            "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b"
+            "12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa"
+            "0000000000000000000000000000000000000000000000000000000000000001"
+            "30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd45"
+            "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2"
+            "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed"
+            "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b"
+            "12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa"
+        ),
         answer: &hex!("0000000000000000000000000000000000000000000000000000000000000001"),
     },
 ];
