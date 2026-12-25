@@ -3380,7 +3380,7 @@ impl Upgraded {
         network
     }
 
-    fn provider(&self) -> impl Provider {
+    fn provider(&self) -> impl Provider + 'static {
         ProviderBuilder::new().connect_http(self.anvil.endpoint_url())
     }
 
@@ -3607,8 +3607,8 @@ async fn repoint_stops_at_a_setting_that_moved() {
             U256::ZERO,
         )
         .await;
-    // It waits in the pool for the next block. The lowest tip puts it behind
-    // the run's own transaction there.
+    // It waits in the pool until the run's own transaction is there too. The
+    // lowest tip puts it second in their block.
     provider.anvil_set_auto_mine(false).await.unwrap();
     let accept = HandleEscrow::new(escrow, &provider)
         .acceptOwnership()
@@ -3618,8 +3618,14 @@ async fn repoint_stops_at_a_setting_that_moved() {
         .send()
         .await
         .expect("the takeover is pooled");
-    provider.anvil_set_auto_mine(true).await.unwrap();
+    let mut pooled = provider.watch_pending_transactions().await.unwrap().spawn();
     let sent = network.sent().await;
+    let miner = network.provider();
+    let mined = tokio::spawn(async move {
+        while pooled.recv().await.unwrap().is_empty() {}
+        miner.anvil_mine(Some(1), None).await.unwrap();
+        miner.anvil_set_auto_mine(true).await.unwrap();
+    });
     let error = network
         .repoint(&[
             at(apply::Upgrade::HandleEscrow),
@@ -3629,6 +3635,7 @@ async fn repoint_stops_at_a_setting_that_moved() {
         .expect_err("the owner moved");
     assert!(format!("{error:#}").contains("owner() moved"), "{error:#}");
     assert_eq!(network.sent().await, sent + 1, "the run stopped there");
+    mined.await.unwrap();
     assert!(accept.get_receipt().await.unwrap().status());
 }
 
