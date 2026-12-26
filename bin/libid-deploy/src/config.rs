@@ -1411,12 +1411,13 @@ telegram_platform_verifier = "{telegram}"
     /// Sepolia's row of the funded table.
     const SEPOLIA: FundedChain = FUNDED_CHAINS[0];
 
-    /// The address a test tops up on `chain`: its recipient, else the e2e
-    /// wallet.
-    fn wallet_on(chain: &FundedChain) -> String {
-        chain
-            .recipient
-            .map_or_else(|| E2E_WALLET.to_string(), |r| format!("{r:#x}"))
+    impl FundedChain {
+        /// The address a test tops up on the chain: its recipient, else the e2e
+        /// wallet.
+        fn topped_up_wallet(&self) -> String {
+            self.recipient
+                .map_or_else(|| E2E_WALLET.to_string(), |r| format!("{r:#x}"))
+        }
     }
 
     /// The canonical file with `[funding.<name>]`.
@@ -1477,7 +1478,7 @@ telegram_platform_verifier = "{telegram}"
     #[test]
     fn every_funded_chain_accepts_funding() {
         for chain in FUNDED_CHAINS {
-            let text = with_funding("e2e", &wallet_on(chain), "1").replace(
+            let text = with_funding("e2e", &chain.topped_up_wallet(), "1").replace(
                 "chain_id = 31337",
                 &format!("chain_id = {}", chain.chain_id),
             );
@@ -1493,10 +1494,11 @@ telegram_platform_verifier = "{telegram}"
     fn a_funding_target_above_the_chains_cap_is_refused() {
         for chain in FUNDED_CHAINS {
             let on_chain = |target: U256| {
-                with_funding("e2e", &wallet_on(chain), &target.to_string()).replace(
-                    "chain_id = 31337",
-                    &format!("chain_id = {}", chain.chain_id),
-                )
+                with_funding("e2e", &chain.topped_up_wallet(), &target.to_string())
+                    .replace(
+                        "chain_id = 31337",
+                        &format!("chain_id = {}", chain.chain_id),
+                    )
             };
             let cfg: NetworkConfig =
                 toml::from_str(&on_chain(chain.max_top_up_wei)).unwrap();

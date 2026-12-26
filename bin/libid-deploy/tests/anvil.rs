@@ -104,8 +104,8 @@ use libid_deploy::{
         Applier,
     },
     circuits::{
-        self,
         Circuit,
+        FactoryNamed,
     },
     config::{
         NetworkConfig,
@@ -116,9 +116,11 @@ use libid_deploy::{
         EntryPointRelease,
     },
     funding::TopUp,
-    names,
-    plan::{
+    names::{
         self,
+        CanonicalAddresses,
+    },
+    plan::{
         Plan,
         Status,
     },
@@ -215,11 +217,6 @@ fn committed_local_dev() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../networks/local-dev.toml")
 }
 
-/// `--rpc-url <endpoint>` over `cfg`.
-fn override_rpc(cfg: &NetworkConfig, endpoint: &str) -> RpcEndpoint {
-    RpcEndpoint::resolve(cfg, Some(endpoint)).expect("the override resolves")
-}
-
 /// A network file PRE-FILLED with the full canonical address table —
 /// written before the chain has anything on it, because every address is a
 /// pure function of its name. Owner: the anvil #0 wallet, explicitly.
@@ -293,16 +290,30 @@ async fn deploy_verifier_copy(rpc: &str, key: &str, circuit: Circuit) -> Address
         .expect("the verifier copy deploys")
 }
 
-/// The endpoint the file itself names — no `--rpc-url`.
-fn file_rpc(cfg: &NetworkConfig) -> RpcEndpoint {
-    RpcEndpoint::resolve(cfg, None).expect("the file's endpoint resolves")
+/// The endpoint a command reads the network through.
+trait Endpoints {
+    /// The endpoint the file itself names — no `--rpc-url`.
+    fn file_rpc(&self) -> RpcEndpoint;
+
+    /// `--rpc-url <endpoint>` over the file.
+    fn override_rpc(&self, endpoint: &str) -> RpcEndpoint;
+}
+
+impl Endpoints for NetworkConfig {
+    fn file_rpc(&self) -> RpcEndpoint {
+        RpcEndpoint::resolve(self, None).expect("the file's endpoint resolves")
+    }
+
+    fn override_rpc(&self, endpoint: &str) -> RpcEndpoint {
+        RpcEndpoint::resolve(self, Some(endpoint)).expect("the override resolves")
+    }
 }
 
 /// Apply `path` against the chain it names with the anvil #0 key.
 async fn apply_with(path: &Path, opts: apply::Options) -> apply::Summary {
     let cfg = NetworkConfig::load(path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    Applier::connect(&cfg, &file_rpc(&cfg), &signer, opts)
+    Applier::connect(&cfg, &cfg.file_rpc(), &signer, opts)
         .await
         .expect("apply connects")
         .run(path)
@@ -348,12 +359,17 @@ async fn honk_log_n<P: Provider>(provider: &P, verifier: Address) -> u64 {
     decoded._0.to::<u64>()
 }
 
-/// The address apply deploys a circuit's Honk verifier to: CREATE3 under a
-/// name carrying the pinned circuits release, so it is known before the
-/// chain has anything on it.
-fn circuit_verifier_address(circuit: Circuit) -> Address {
-    let factory = factory_address();
-    predict_address(factory, &circuits::factory_name(circuit).unwrap())
+/// Where apply deploys a circuit's Honk verifier.
+trait Deployed {
+    /// The verifier's address: CREATE3 under a name carrying the pinned
+    /// circuits release, so it is known before the chain has anything on it.
+    fn verifier_address(self) -> Address;
+}
+
+impl Deployed for Circuit {
+    fn verifier_address(self) -> Address {
+        predict_address(factory_address(), &self.factory_name().unwrap())
+    }
 }
 
 /// Every `--upgrade` but the referral splitter's, which a file without one
@@ -381,7 +397,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
     let cfg = NetworkConfig::load(&path).expect("config loads");
 
     // Virgin chain: the plan wants everything, including the onboarding gate.
-    let virgin = Plan::build(&cfg, &file_rpc(&cfg))
+    let virgin = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan on a virgin chain");
     assert_eq!(virgin.status_of("create2_deployer"), Some(Status::Deploy));
@@ -396,7 +412,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
     // state, and a virgin chain means this apply publishes the whole stack.
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let refused =
-        Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+        Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
             .await
             .expect("apply connects")
             .run(&path)
@@ -520,7 +536,7 @@ async fn declarative_apply_cycle_never_touches_the_config() {
         "the second apply deployed {:?}",
         again.deployed
     );
-    let settled = Plan::build(&cfg, &file_rpc(&cfg))
+    let settled = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan after apply");
     assert!(
@@ -649,7 +665,7 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
         .await
         .unwrap();
 
-    let drifted = Plan::build(&cfg, &file_rpc(&cfg))
+    let drifted = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan sees the drift");
     assert_eq!(
@@ -732,7 +748,7 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
     let new = Address::repeat_byte(0x42);
     rotate_notary(&path, new, old);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let planned = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let planned = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for component in ["notary_service.signer", "notary_service.retired_notary"] {
         assert_eq!(planned.status_of(component), Some(Status::Configure));
     }
@@ -751,7 +767,7 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
     assert!(service.isTrustedNotary(new).call().await.unwrap());
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
 
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for component in ["notary_service.signer", "notary_service.retired_notary"] {
         assert_eq!(settled.status_of(component), Some(Status::Ok));
     }
@@ -789,7 +805,7 @@ async fn apply_retires_the_declared_notary_until_the_file_names_another() {
         NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
 
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         settled.status_of("notary_service.signer"),
         Some(Status::Warn)
@@ -838,7 +854,7 @@ async fn apply_sets_the_notary_keys_before_a_step_that_fails() {
     rotate_notary(&path, Address::repeat_byte(0x42), old);
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -967,7 +983,7 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
     );
 
     // Plan warns and names the flag that lets apply through.
-    let stale = Plan::build(&cfg, &file_rpc(&cfg))
+    let stale = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan on the stale implementation");
     let item = stale
@@ -984,7 +1000,7 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
 
     // Without the upgrade, apply stops at that read.
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -1013,7 +1029,7 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
         proof_verifier,
         "the binding to the proof verifier survives the round trip"
     );
-    let settled = Plan::build(&cfg, &file_rpc(&cfg))
+    let settled = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan after the upgrade");
     assert_eq!(
@@ -1203,7 +1219,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
     // real verifier from a contract that merely has code.
     let mut log_n = Vec::new();
     for circuit in platforms::circuits() {
-        let address = circuit_verifier_address(circuit);
+        let address = circuit.verifier_address();
         let code = provider.get_code_at(address).await.unwrap();
         assert!(
             !code.is_empty(),
@@ -1252,7 +1268,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
             "{} serves the wrong platform",
             platform.label
         );
-        let circuit = circuit_verifier_address(platform.circuit());
+        let circuit = platform.circuit().verifier_address();
         let wired = verifier.honkVerifier().call().await.unwrap();
         assert_ne!(wired, Address::ZERO, "{} pins nothing", platform.label);
         assert_eq!(wired, circuit, "{} pins the wrong circuit", platform.label);
@@ -1349,7 +1365,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
     let again = apply_with(&path, apply::Options::default()).await;
     assert!(again.deployed.is_empty(), "{:?}", again.deployed);
     assert!(again.configured.is_empty(), "{:?}", again.configured);
-    let settled = Plan::build(&cfg, &file_rpc(&cfg))
+    let settled = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan after apply");
     assert!(
@@ -1400,7 +1416,7 @@ async fn platform_verifiers_deploy_wire_and_register() {
     assert_eq!(upgraded.upgraded.len(), requested);
     for platform in platforms::LAUNCH {
         let proxy: Address = cfg.contracts.address(platform.contracts_key).unwrap();
-        let circuit = circuit_verifier_address(platform.circuit());
+        let circuit = platform.circuit().verifier_address();
         assert_eq!(
             PlatformVerifierBase::new(proxy, &provider)
                 .honkVerifier()
@@ -1418,39 +1434,50 @@ async fn platform_verifiers_deploy_wire_and_register() {
     );
 }
 
-/// Each Platform Verifier on its own copy of the vendored verifiers, every
-/// one of them at a plain CREATE address. The verifiers at the release's
-/// names stay where the fresh apply put them.
-async fn wire_onto_copies(
-    anvil: &AnvilInstance,
-    cfg: &NetworkConfig,
-) -> BTreeMap<&'static str, Address> {
-    let mut copies = BTreeMap::new();
-    for platform in platforms::LAUNCH {
-        let copy =
-            deploy_verifier_copy(&anvil.endpoint(), ANVIL_KEY, platform.circuit()).await;
-        copies.insert(platform.label, copy);
+/// Moves a fresh deploy's Platform Verifiers off the verifiers it deployed.
+trait Rewire {
+    /// Each Platform Verifier on its own copy of the vendored verifiers, every
+    /// one of them at a plain CREATE address. The verifiers at the release's
+    /// names stay where the fresh apply put them.
+    async fn wire_onto_copies(
+        &self,
+        cfg: &NetworkConfig,
+    ) -> BTreeMap<&'static str, Address>;
+}
+
+impl Rewire for AnvilInstance {
+    async fn wire_onto_copies(
+        &self,
+        cfg: &NetworkConfig,
+    ) -> BTreeMap<&'static str, Address> {
+        let mut copies = BTreeMap::new();
+        for platform in platforms::LAUNCH {
+            let copy =
+                deploy_verifier_copy(&self.endpoint(), ANVIL_KEY, platform.circuit())
+                    .await;
+            copies.insert(platform.label, copy);
+        }
+        // One signer after the copies are in: the deploys above sign with their
+        // own nonces.
+        let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
+        let owned = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(key))
+            .connect_http(self.endpoint_url());
+        for platform in platforms::LAUNCH {
+            let proxy = cfg.contracts.address(platform.contracts_key).unwrap();
+            let verifier = PlatformVerifierBase::new(proxy, &owned);
+            let notary = verifier.notaryService().call().await.unwrap();
+            verifier
+                .setTrustRoots(notary, copies[platform.label])
+                .send()
+                .await
+                .unwrap()
+                .get_receipt()
+                .await
+                .unwrap();
+        }
+        copies
     }
-    // One signer after the copies are in: the deploys above sign with their
-    // own nonces.
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(anvil.endpoint_url());
-    for platform in platforms::LAUNCH {
-        let proxy = cfg.contracts.address(platform.contracts_key).unwrap();
-        let verifier = PlatformVerifierBase::new(proxy, &owned);
-        let notary = verifier.notaryService().call().await.unwrap();
-        verifier
-            .setTrustRoots(notary, copies[platform.label])
-            .send()
-            .await
-            .unwrap()
-            .get_receipt()
-            .await
-            .unwrap();
-    }
-    copies
 }
 
 /// What each Platform Verifier's `honkVerifier()` answers, by label.
@@ -1492,16 +1519,16 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
 
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    let copies = wire_onto_copies(&anvil, &cfg).await;
+    let copies = anvil.wire_onto_copies(&cfg).await;
     assert_ne!(copies[platforms::X.label], copies[platforms::GITHUB.label]);
     for circuit in platforms::circuits() {
         provider
-            .anvil_set_code(circuit_verifier_address(circuit), Bytes::new())
+            .anvil_set_code(circuit.verifier_address(), Bytes::new())
             .await
             .expect("anvil_setCode");
     }
 
-    let plan = Plan::build(&cfg, &file_rpc(&cfg))
+    let plan = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan reads the copies");
     assert!(!plan.has_deploys(), "{}", plan.render());
@@ -1529,7 +1556,7 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
         Skew::CallUnavailable(PlatformVerifierBase::honkVerifierCall::SELECTOR.into()),
     )
     .await;
-    let rpc = override_rpc(&cfg, unavailable.endpoint());
+    let rpc = cfg.override_rpc(unavailable.endpoint());
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
@@ -1559,7 +1586,7 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
     for circuit in platforms::circuits() {
         assert!(
             provider
-                .get_code_at(circuit_verifier_address(circuit))
+                .get_code_at(circuit.verifier_address())
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1589,14 +1616,14 @@ async fn platform_verifiers_off_the_vendored_code_rotate_onto_the_release_verifi
 
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    for copy in wire_onto_copies(&anvil, &cfg).await.into_values() {
+    for copy in anvil.wire_onto_copies(&cfg).await.into_values() {
         provider
             .anvil_set_code(copy, Bytes::from(vec![0x00]))
             .await
             .expect("anvil_setCode");
     }
 
-    let drifted = Plan::build(&cfg, &file_rpc(&cfg))
+    let drifted = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan sees the foreign code");
     assert!(!drifted.has_deploys(), "{}", drifted.render());
@@ -1613,7 +1640,7 @@ async fn platform_verifiers_off_the_vendored_code_rotate_onto_the_release_verifi
     assert!(repaired.deployed.is_empty(), "{:?}", repaired.deployed);
     let release: BTreeMap<_, _> = platforms::LAUNCH
         .iter()
-        .map(|platform| (platform.label, circuit_verifier_address(platform.circuit())))
+        .map(|platform| (platform.label, platform.circuit().verifier_address()))
         .collect();
     assert_eq!(wired_verifiers(&provider, &cfg).await, release);
     let x_proxy: Address = cfg.contracts.x_platform_verifier.get().unwrap();
@@ -1657,7 +1684,7 @@ async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let x_proxy: Address = cfg.contracts.x_platform_verifier.get().unwrap();
-    let pinned = circuit_verifier_address(platforms::X.circuit());
+    let pinned = platforms::X.circuit().verifier_address();
 
     let copy =
         deploy_verifier_copy(&anvil.endpoint(), ANVIL_KEY, platforms::X.circuit()).await;
@@ -1685,7 +1712,7 @@ async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
             .expect("anvil_setCode");
     }
 
-    let drifted = Plan::build(&cfg, &file_rpc(&cfg))
+    let drifted = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan sees the foreign code");
     assert_eq!(
@@ -1694,7 +1721,7 @@ async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
     );
 
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -1818,7 +1845,7 @@ async fn the_handle_escrow_resolves_through_the_identity_registry_beside_it() {
     let again = apply_with(&path, apply::Options::default()).await;
     assert!(again.deployed.is_empty(), "{:?}", again.deployed);
     assert!(again.configured.is_empty(), "{:?}", again.configured);
-    let settled = Plan::build(&cfg, &file_rpc(&cfg))
+    let settled = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan after apply");
     assert!(!settled.has_deploys(), "{}", settled.render());
@@ -1883,7 +1910,7 @@ async fn apply_stops_at_an_escrow_bound_to_another_identity_registry() {
         elsewhere
     );
 
-    let drifted = Plan::build(&cfg, &file_rpc(&cfg))
+    let drifted = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan sees the escrow's registry");
     assert_eq!(
@@ -1892,7 +1919,7 @@ async fn apply_stops_at_an_escrow_bound_to_another_identity_registry() {
     );
 
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -1920,7 +1947,7 @@ async fn the_committed_local_dev_file_converges_an_anvil_through_rpc_url() {
         Some("http://anvil:8545"),
         "the committed file names the compose service, not this anvil"
     );
-    let rpc = override_rpc(&cfg, &anvil.endpoint());
+    let rpc = cfg.override_rpc(&anvil.endpoint());
     assert!(rpc.is_override());
 
     // The signer spec in the file is what apply uses by default — no
@@ -2018,11 +2045,11 @@ async fn rpc_override_moves_only_the_transport() {
     let cfg = NetworkConfig::load(&path).expect("config loads");
 
     // The file's own endpoint really is unusable, or this proves nothing.
-    Plan::build(&cfg, &file_rpc(&cfg))
+    Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect_err("nothing listens where the file points");
 
-    let rpc = override_rpc(&cfg, &anvil.endpoint());
+    let rpc = cfg.override_rpc(&anvil.endpoint());
     let signer = SignerSource::from_spec(ANVIL_KEY).unwrap();
     let opts = apply::Options {
         confirm_fresh_deploy: true,
@@ -2050,7 +2077,7 @@ async fn rpc_override_moves_only_the_transport() {
     let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
     assert_declared_and_present(&provider, &cfg).await;
     for circuit in platforms::circuits() {
-        let addr = circuit_verifier_address(circuit);
+        let addr = circuit.verifier_address();
         assert!(
             !provider.get_code_at(addr).await.unwrap().is_empty(),
             "{} has no code at its CREATE3 address {addr:#x}",
@@ -2090,7 +2117,7 @@ async fn rpc_override_never_falls_back_to_the_file() {
     let path = prefilled_network_file(dir.path(), &anvil.endpoint());
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let dead = closed_endpoint();
-    let rpc = override_rpc(&cfg, &dead);
+    let rpc = cfg.override_rpc(&dead);
 
     let err = Plan::build(&cfg, &rpc)
         .await
@@ -2129,7 +2156,7 @@ async fn a_transport_error_names_the_endpoint_by_its_origin() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), &origin);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let rpc = override_rpc(&cfg, &keyed);
+    let rpc = cfg.override_rpc(&keyed);
 
     let plan = Plan::build(&cfg, &rpc)
         .await
@@ -2155,7 +2182,7 @@ async fn an_endpoint_that_never_answers_ends_the_run() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_network_file(dir.path(), &origin);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let rpc = file_rpc(&cfg);
+    let rpc = cfg.file_rpc();
 
     let limit = Duration::from_secs(600);
     let plan = timeout(limit, Plan::build(&cfg, &rpc))
@@ -2189,7 +2216,7 @@ async fn a_json_rpc_error_names_the_endpoint_by_its_origin() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = write_network_file(dir.path(), origin);
         let cfg = NetworkConfig::load(&path).expect("config loads");
-        let rpc = override_rpc(&cfg, &keyed);
+        let rpc = cfg.override_rpc(&keyed);
 
         let plan = Plan::build(&cfg, &rpc)
             .await
@@ -2227,7 +2254,7 @@ async fn the_plan_names_what_the_chains_evm_lacks() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = prefilled_network_file(dir.path(), &anvil.endpoint());
         let cfg = NetworkConfig::load(&path).expect("config loads");
-        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
         let line = plan
             .items
             .iter()
@@ -2285,7 +2312,7 @@ async fn the_plan_names_a_precompile_too_small_for_a_proof() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = prefilled_network_file(dir.path(), &anvil.endpoint());
         let cfg = NetworkConfig::load(&path).expect("config loads");
-        let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+        let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
         let line = plan
             .items
             .iter()
@@ -2311,7 +2338,7 @@ async fn rpc_override_still_enforces_the_declared_chain_id() {
     let path = prefilled_network_file(dir.path(), &closed_endpoint());
     let cfg = NetworkConfig::load(&path).expect("config loads");
     assert_eq!(cfg.network.chain_id, 31337);
-    let rpc = override_rpc(&cfg, &other.endpoint());
+    let rpc = cfg.override_rpc(&other.endpoint());
 
     let plan = Plan::build(&cfg, &rpc).await.expect("plan is read-only");
     assert_eq!(plan.chain_id_actual, 31338);
@@ -2361,7 +2388,7 @@ fn the_cli_applies_the_committed_file_through_rpc_url() {
         "{stdout}"
     );
     for c in names::CANONICAL_CONTRACTS {
-        let addr = plan::predicted(genesis(), c.key).unwrap();
+        let addr = genesis().predicted(c.key).unwrap();
         assert!(
             stdout.contains(&format!("contracts.{} = {addr:#x}", c.key)),
             "{} missing from the summary:\n{stdout}",
@@ -2457,7 +2484,7 @@ async fn safes_are_created_handed_over_and_then_left_to_their_owners() {
     let notary_fees = safe_address("notary_fees");
     let registry_fees = safe_address("registry_fees");
 
-    let fresh = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let fresh = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for contract in safes::SAFE_CONTRACTS {
         assert_eq!(
             fresh.status_of(&format!("safe_contracts.{}", contract.key)),
@@ -2532,7 +2559,7 @@ async fn safes_are_created_handed_over_and_then_left_to_their_owners() {
         provider.get_transaction_count(deployer).await.unwrap(),
         nonce
     );
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         settled.status_of("safes.notary_fees.owners"),
         Some(Status::Ok)
@@ -2543,7 +2570,7 @@ async fn safes_are_created_handed_over_and_then_left_to_their_owners() {
     write_network_file(dir.path(), &anvil.endpoint());
     declare_safes(&path, &SAFE_OWNERS[..2], 1);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let owners = plan
         .items
         .iter()
@@ -2746,7 +2773,7 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
     let stack = cfg.contracts.stack().unwrap();
     let splitter = splitter_address();
 
-    let virgin = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let virgin = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         virgin.status_of("contracts.referral_splitter"),
         Some(Status::Deploy)
@@ -2882,7 +2909,7 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
         provider.get_transaction_count(deployer).await.unwrap(),
         nonce
     );
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert!(!settled.has_deploys(), "{}", settled.render());
     for component in [
         "identity_registry.fee_call",
@@ -2926,7 +2953,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
     write_network_file(dir.path(), &anvil.endpoint());
     declare_splitter(&path, OTHER_TREASURY, 2_500, OTHER_SPLITTER_FEE_WEI);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let drifted = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let drifted = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         drifted.status_of("referral_splitter.settings"),
         Some(Status::Configure)
@@ -2972,7 +2999,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
     write_network_file(dir.path(), &anvil.endpoint());
     declare_splitter(&path, OTHER_TREASURY, 2_000, OTHER_SPLITTER_FEE_WEI);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let settings = plan
         .items
         .iter()
@@ -3059,7 +3086,7 @@ async fn a_network_moves_from_the_first_splitter_to_the_upgradeable_one() {
     write_network_file(dir.path(), &anvil.endpoint());
     declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let moving = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let moving = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         moving.status_of("contracts.referral_splitter"),
         Some(Status::Deploy),
@@ -3175,7 +3202,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
 
     declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let stale = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let stale = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let fee_call = stale
         .items
         .iter()
@@ -3195,7 +3222,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = owned.get_transaction_count(deployer).await.unwrap();
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -3221,7 +3248,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
             splitter_address()
         )]
     );
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert!(!settled.has_deploys(), "{}", settled.render());
     assert_eq!(
         settled.status_of("identity_registry.fee_call"),
@@ -3364,7 +3391,7 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             upgrades: vec![
@@ -3467,7 +3494,7 @@ impl Upgraded {
 
     /// The plan as it reads now.
     async fn plan(&self) -> String {
-        Plan::build(&self.cfg, &file_rpc(&self.cfg))
+        Plan::build(&self.cfg, &self.cfg.file_rpc())
             .await
             .expect("plan")
             .render()
@@ -3487,7 +3514,7 @@ impl Upgraded {
         key: &str,
         targets: &[apply::Target],
     ) -> anyhow::Result<apply::Repointed> {
-        self.checked(key, &file_rpc(&self.cfg), targets)
+        self.checked(key, &self.cfg.file_rpc(), targets)
             .await?
             .send()
             .await
@@ -3583,7 +3610,7 @@ async fn a_dry_run_of_repoint_names_each_step_and_sends_none() {
     let sent = network.sent().await;
     let mut cfg = network.cfg.clone();
     cfg.accounts.deployer = ANVIL_NOTARY.parse().unwrap();
-    let shown = Applier::read_only(&cfg, &file_rpc(&cfg))
+    let shown = Applier::read_only(&cfg, &cfg.file_rpc())
         .await
         .expect("no signer is asked for")
         .repoint(&network.first)
@@ -3753,7 +3780,7 @@ async fn a_repoint_behind_the_head_never_passes_for_done() {
 async fn repoint_leaves_a_proxy_that_moved_since_the_checks() {
     let network = Upgraded::deploy().await;
     let target = network.before(apply::Upgrade::HandleEscrow);
-    let rpc = file_rpc(&network.cfg);
+    let rpc = network.cfg.file_rpc();
     let asked = network.checked(ANVIL_KEY, &rpc, &[target]).await.unwrap();
     network.repoint(&[target]).await.expect("the other run");
     let sent = network.sent().await;
@@ -3790,7 +3817,7 @@ async fn repoint_stops_at_a_setting_that_reverts() {
         network.before(apply::Upgrade::HandleEscrow),
         network.before(apply::Upgrade::NotaryService),
     ];
-    let rpc = file_rpc(&network.cfg);
+    let rpc = network.cfg.file_rpc();
     let asked = network.checked(ANVIL_KEY, &rpc, &targets).await.unwrap();
     // Answers `proxiableUUID()`, which the move asks for, and reverts on others.
     let mut code = vec![0x5f, 0x35, 0x60, 0xe0, 0x1c, 0x63, 0x52, 0xd1, 0x90, 0x2d];
@@ -3894,7 +3921,7 @@ async fn apply_reads_back_a_deploy_at_the_block_that_mined_it() {
     );
 
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let direct = override_rpc(&cfg, &anvil.endpoint());
+    let direct = cfg.override_rpc(&anvil.endpoint());
     let settled = Plan::build(&cfg, &direct).await.expect("plan");
     assert!(!settled.has_deploys(), "{}", settled.render());
     for component in [
@@ -3942,7 +3969,7 @@ async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
     );
 
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let direct = override_rpc(&cfg, &anvil.endpoint());
+    let direct = cfg.override_rpc(&anvil.endpoint());
     let settled = Plan::build(&cfg, &direct).await.expect("plan");
     for component in ["referral_splitter.wiring", "referral_splitter.settings"] {
         assert_eq!(
@@ -4020,7 +4047,7 @@ async fn apply_stops_at_a_factory_deploy_that_reverted() {
     .write(&path);
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, apply::Options::default())
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
         .run(&path)
@@ -4054,7 +4081,7 @@ async fn apply_refuses_safes_over_other_code_at_a_safe_contract_address() {
         .expect("anvil_setCode");
     let cfg = NetworkConfig::load(&path).expect("config loads");
 
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         plan.status_of("safe_contracts.proxy_factory"),
         Some(Status::Warn)
@@ -4064,7 +4091,7 @@ async fn apply_refuses_safes_over_other_code_at_a_safe_contract_address() {
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             confirm_fresh_deploy: true,
@@ -4125,7 +4152,7 @@ async fn apply_fund_tops_a_wallet_up_to_its_target_once() {
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let funding = cfg.funding().unwrap().remove(0);
 
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let line = plan
         .items
         .iter()
@@ -4185,7 +4212,7 @@ async fn apply_fund_tops_a_wallet_up_to_its_target_once() {
         nonce
     );
     assert_eq!(provider.get_balance(wallet).await.unwrap(), target);
-    let settled = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let settled = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(settled.status_of("funding.e2e"), Some(Status::Ok));
 }
 
@@ -4225,7 +4252,7 @@ async fn a_top_up_whose_answer_is_lost_is_sent_once() {
     };
     let ended = Applier::connect(
         &cfg,
-        &override_rpc(&cfg, unanswered.endpoint()),
+        &cfg.override_rpc(unanswered.endpoint()),
         &signer,
         fund(),
     )
@@ -4279,16 +4306,12 @@ async fn a_top_up_reads_its_balance_and_its_nonce_at_one_block() {
     let behind = SkewedRpc::start(anvil.endpoint_url(), Skew::LatestBehind).await;
     let cfg = NetworkConfig::load(&path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let second = Applier::connect(
-        &cfg,
-        &override_rpc(&cfg, behind.endpoint()),
-        &signer,
-        fund(),
-    )
-    .await
-    .expect("apply connects")
-    .run(&path)
-    .await;
+    let second =
+        Applier::connect(&cfg, &cfg.override_rpc(behind.endpoint()), &signer, fund())
+            .await
+            .expect("apply connects")
+            .run(&path)
+            .await;
     assert_eq!(
         provider
             .get_balance(E2E_WALLET.parse().unwrap())
@@ -4343,7 +4366,7 @@ async fn apply_fund_sends_nothing_to_a_wallet_at_or_above_its_target() {
         assert_eq!(provider.get_balance(wallet).await.unwrap(), balance);
     }
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for component in ["funding.at_target", "funding.above_target"] {
         assert_eq!(
             plan.status_of(component),
@@ -4449,7 +4472,7 @@ async fn a_fresh_apply_without_the_create2_deployer_refuses_without_fund() {
 
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             confirm_fresh_deploy: true,
@@ -4526,7 +4549,7 @@ async fn apply_fund_without_a_funding_table_refuses_before_sending() {
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             confirm_fresh_deploy: true,
@@ -4582,7 +4605,7 @@ async fn an_apply_that_stops_before_its_last_step_sends_no_top_up() {
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             confirm_fresh_deploy: true,
@@ -4643,12 +4666,12 @@ async fn the_declared_entry_point_deploys_once_at_its_ethereum_address() {
     let release = EntryPointRelease::V0_9;
 
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let undeclared = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let undeclared = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(undeclared.status_of(entry_point::COMPONENT), None);
 
     declare_entry_point(&path);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let fresh = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let fresh = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         fresh.status_of(entry_point::COMPONENT),
         Some(Status::Deploy)
@@ -4680,7 +4703,7 @@ async fn the_declared_entry_point_deploys_once_at_its_ethereum_address() {
         );
     }
 
-    let present = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let present = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(present.status_of(entry_point::COMPONENT), Some(Status::Ok));
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
@@ -4739,7 +4762,7 @@ async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
 
     declare_entry_point(&path);
     let cfg = NetworkConfig::load(&path).expect("config loads");
-    let plan = Plan::build(&cfg, &file_rpc(&cfg)).await.expect("plan");
+    let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(plan.status_of(entry_point::COMPONENT), Some(Status::Ok));
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
@@ -4782,7 +4805,7 @@ async fn a_network_without_telegram_deploys_no_telegram_contract() {
 
     let err = Applier::connect(
         &cfg,
-        &file_rpc(&cfg),
+        &cfg.file_rpc(),
         &signer,
         apply::Options {
             confirm_fresh_deploy: true,
@@ -4824,17 +4847,17 @@ async fn a_network_without_telegram_deploys_no_telegram_contract() {
         );
     }
     assert!(provider
-        .get_code_at(circuit_verifier_address(Circuit::OidcTelegram))
+        .get_code_at(Circuit::OidcTelegram.verifier_address())
         .await
         .unwrap()
         .is_empty());
     assert!(!provider
-        .get_code_at(circuit_verifier_address(Circuit::OidcGoogle))
+        .get_code_at(Circuit::OidcGoogle.verifier_address())
         .await
         .unwrap()
         .is_empty());
 
-    let plan = Plan::build(&cfg, &file_rpc(&cfg))
+    let plan = Plan::build(&cfg, &cfg.file_rpc())
         .await
         .expect("plan builds");
     assert!(!plan.has_deploys(), "{}", plan.render());
@@ -4860,7 +4883,7 @@ async fn apply_sends_nothing_above_the_fee_cap_whatever_the_endpoint_quotes() {
         confirm_fresh_deploy: true,
         ..Default::default()
     };
-    let err = Applier::connect(&cfg, &file_rpc(&cfg), &signer, options)
+    let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, options)
         .await
         .expect("apply connects")
         .run(&path)

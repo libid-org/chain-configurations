@@ -1307,9 +1307,11 @@ impl<'a> Applier<'a> {
     }
 
     /// The circuit verifier for `circuit`: the one its Platform Verifiers
-    /// already use, or the copy under [`crate::circuits::factory_name`],
-    /// deployed if the chain lacks it. A second apply finds code at the same
-    /// address and sends nothing.
+    /// already use, or the copy under its [`factory_name`], deployed if the
+    /// chain lacks it. A second apply finds code at the same address and sends
+    /// nothing.
+    ///
+    /// [`factory_name`]: crate::circuits::FactoryNamed::factory_name
     async fn circuit_verifier(&mut self, circuit: Circuit) -> Result<Address> {
         let (name, address) = match self.circuits.get(&circuit) {
             Some(Site::InUse(address)) => return Ok(*address),

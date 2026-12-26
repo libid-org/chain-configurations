@@ -25,19 +25,29 @@
 //! deploy via plain CREATE: their addresses are referenced by a proxy
 //! slot, and an upgrade replaces one without moving any entry address. The
 //! ceremony circuits' Honk verifiers do go through the factory — see
-//! [`crate::circuits::factory_name`] — but under a name carrying the
+//! [`FactoryNamed::factory_name`] — but under a name carrying the
 //! circuits release rather than a frozen one, because a Honk verifier IS
 //! its verification key: a release with new code must be a new address,
 //! not a silent replacement. Neither is declared in a network file.
 
+use std::fmt::Write;
+
 use alloy::primitives::Address;
-use libid_contracts::factory::{
-    predict_address,
-    FactoryGenesis,
+use anyhow::{
+    anyhow,
+    Result,
+};
+use libid_contracts::{
+    factory::{
+        predict_address,
+        FactoryGenesis,
+        CREATE2_DEPLOYER,
+    },
+    Artifacts,
 };
 
 use crate::{
-    circuits,
+    circuits::FactoryNamed,
     platforms,
 };
 
@@ -183,59 +193,71 @@ pub fn canonical_name(key: &str) -> Option<&'static str> {
         .map(|c| c.name)
 }
 
-/// Render the full address table of one deployer: the CREATE2 deployer, the
-/// factory, and every canonical contract. The same on every EVM chain that
-/// deployer deploys to. Pure computation — no RPC.
-pub fn render_address_table(genesis: FactoryGenesis) -> anyhow::Result<String> {
-    use std::fmt::Write;
+/// The addresses one deployer's factory gives the canonical contracts. The
+/// same on every EVM chain that deployer deploys to. Pure computation — no RPC.
+pub trait CanonicalAddresses {
+    /// Render the full address table: the CREATE2 deployer, the factory, and
+    /// every canonical contract.
+    fn render_address_table(self) -> Result<String>;
 
-    use libid_contracts::{
-        factory::CREATE2_DEPLOYER,
-        Artifacts,
-    };
+    /// The address the component under `[contracts]` key `key` would land at —
+    /// the prediction the declarative table is built from.
+    fn predicted(self, key: &str) -> Result<Address>;
+}
 
-    let artifacts = Artifacts::embedded();
-    let factory = genesis.address(&artifacts)?;
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "Canonical addresses of deployer {:#x} (the same on every EVM chain it deploys to):",
-        genesis.admin
-    );
-    let _ = writeln!(
-        out,
-        "  {:<38} {:<38} {CREATE2_DEPLOYER:#x}",
-        "create2_deployer", "(keyless, Arachnid)"
-    );
-    let _ = writeln!(
-        out,
-        "  {:<38} {:<38} {factory:#x}",
-        "contracts.factory", "(CREATE2, frozen init code)"
-    );
-    for c in CANONICAL_CONTRACTS {
-        let addr = predict_address(factory, c.name);
+impl CanonicalAddresses for FactoryGenesis {
+    fn render_address_table(self) -> Result<String> {
+        let artifacts = Artifacts::embedded();
+        let factory = self.address(&artifacts)?;
+        let mut out = String::new();
         let _ = writeln!(
             out,
-            "  {:<38} {:<38} {addr:#x}",
-            format!("contracts.{}", c.key),
-            c.name
+            "Canonical addresses of deployer {:#x} (the same on every EVM chain it deploys to):",
+            self.admin
         );
-    }
-    // Not declared in any network file, but just as deterministic: where
-    // apply deploys a circuit verifier when no Platform Verifier uses one
-    // with its code, through the same factory under a name carrying the
-    // circuits release.
-    for circuit in platforms::circuits() {
-        let name = circuits::factory_name(circuit)?;
-        let addr = predict_address(factory, &name);
         let _ = writeln!(
             out,
-            "  {:<38} {:<38} {addr:#x}",
-            format!("circuits.{}", circuit.name()),
-            name
+            "  {:<38} {:<38} {CREATE2_DEPLOYER:#x}",
+            "create2_deployer", "(keyless, Arachnid)"
         );
+        let _ = writeln!(
+            out,
+            "  {:<38} {:<38} {factory:#x}",
+            "contracts.factory", "(CREATE2, frozen init code)"
+        );
+        for c in CANONICAL_CONTRACTS {
+            let addr = predict_address(factory, c.name);
+            let _ = writeln!(
+                out,
+                "  {:<38} {:<38} {addr:#x}",
+                format!("contracts.{}", c.key),
+                c.name
+            );
+        }
+        // Not declared in any network file, but just as deterministic: where
+        // apply deploys a circuit verifier when no Platform Verifier uses one
+        // with its code, through the same factory under a name carrying the
+        // circuits release.
+        for circuit in platforms::circuits() {
+            let name = circuit.factory_name()?;
+            let addr = predict_address(factory, &name);
+            let _ = writeln!(
+                out,
+                "  {:<38} {:<38} {addr:#x}",
+                format!("circuits.{}", circuit.name()),
+                name
+            );
+        }
+        Ok(out)
     }
-    Ok(out)
+
+    fn predicted(self, key: &str) -> Result<Address> {
+        let artifacts = Artifacts::embedded();
+        let factory = self.address(&artifacts)?;
+        let name = canonical_name(key)
+            .ok_or_else(|| anyhow!("{key} is not a canonical contract"))?;
+        Ok(predict_address(factory, name))
+    }
 }
 
 #[cfg(test)]
