@@ -183,7 +183,8 @@ pub const EARLIER_NAMES: &[(&str, &str)] = &[("referral_splitter", REFERRAL_SPLI
 
 /// The canonical name for a `[contracts]` key, if the component is
 /// factory-deployed.
-pub fn canonical_name(key: &str) -> Option<&'static str> {
+#[cfg(test)]
+pub(crate) fn canonical_name(key: &str) -> Option<&'static str> {
     CANONICAL_CONTRACTS
         .iter()
         .find(|c| c.key == key)
