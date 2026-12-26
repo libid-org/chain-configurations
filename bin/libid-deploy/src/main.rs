@@ -22,7 +22,7 @@ use libid_deploy::{
         Repointed,
     },
     config::NetworkConfig,
-    names,
+    names::CanonicalAddresses,
     plan::Plan,
     rpc::RpcEndpoint,
     safes,
@@ -226,7 +226,7 @@ async fn main() -> Result<ExitCode> {
             if print_addresses {
                 let cfg = NetworkConfig::read(&network)?;
                 let genesis = cfg.accounts.factory_genesis()?;
-                print!("{}", names::render_address_table(genesis)?);
+                print!("{}", genesis.render_address_table()?);
                 print!(
                     "{}",
                     safes::render_address_table(genesis.admin, cfg.safes.keys())

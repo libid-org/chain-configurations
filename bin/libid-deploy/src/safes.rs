@@ -446,37 +446,41 @@ mod tests {
         }
     }
 
-    /// Plays `calls` against an owner list the way Safe's OwnerManager
-    /// does, refusing what it refuses.
-    fn replay(start: &OwnerSet, calls: &[Bytes]) -> OwnerSet {
-        let mut list = start.owners.clone();
-        let mut threshold = start.threshold;
-        for call in calls {
-            if let Ok(add) = ISafeCalls::addOwnerWithThresholdCall::abi_decode(call) {
-                assert!(!list.contains(&add.owner), "GS204");
-                list.insert(0, add.owner);
-                threshold = add._threshold.to();
-            } else if let Ok(remove) = ISafeCalls::removeOwnerCall::abi_decode(call) {
-                assert!(list.len() as u64 > remove._threshold.to::<u64>(), "GS201");
-                let index = list.iter().position(|o| *o == remove.owner).expect("GS205");
-                let prev = if index == 0 {
-                    SENTINEL_OWNERS
+    impl OwnerSet {
+        /// Plays `calls` against the owner list the way Safe's OwnerManager
+        /// does, refusing what it refuses.
+        fn replayed(&self, calls: &[Bytes]) -> OwnerSet {
+            let mut list = self.owners.clone();
+            let mut threshold = self.threshold;
+            for call in calls {
+                if let Ok(add) = ISafeCalls::addOwnerWithThresholdCall::abi_decode(call) {
+                    assert!(!list.contains(&add.owner), "GS204");
+                    list.insert(0, add.owner);
+                    threshold = add._threshold.to();
+                } else if let Ok(remove) = ISafeCalls::removeOwnerCall::abi_decode(call) {
+                    assert!(list.len() as u64 > remove._threshold.to::<u64>(), "GS201");
+                    let index =
+                        list.iter().position(|o| *o == remove.owner).expect("GS205");
+                    let prev = if index == 0 {
+                        SENTINEL_OWNERS
+                    } else {
+                        list[index - 1]
+                    };
+                    assert_eq!(prev, remove.prevOwner, "GS205");
+                    list.remove(index);
+                    threshold = remove._threshold.to();
                 } else {
-                    list[index - 1]
-                };
-                assert_eq!(prev, remove.prevOwner, "GS205");
-                list.remove(index);
-                threshold = remove._threshold.to();
-            } else {
-                let change = ISafeCalls::changeThresholdCall::abi_decode(call).unwrap();
-                threshold = change._threshold.to();
+                    let change =
+                        ISafeCalls::changeThresholdCall::abi_decode(call).unwrap();
+                    threshold = change._threshold.to();
+                }
+                assert!(
+                    threshold >= 1 && threshold <= list.len() as u64,
+                    "GS201/202"
+                );
             }
-            assert!(
-                threshold >= 1 && threshold <= list.len() as u64,
-                "GS201/202"
-            );
+            set(&list, threshold)
         }
-        set(&list, threshold)
     }
 
     /// The bootstrap hands over to a 2-of-3 without the deployer.
@@ -486,7 +490,7 @@ mod tests {
         let target = set(&[A, B, C], 2);
         let calls = start.calls_to(&target);
         assert_eq!(calls.len(), 5);
-        let end = replay(&start, &calls);
+        let end = start.replayed(&calls);
         assert_eq!(end, set(&[A, B, C], 2), "the list reads in declared order");
     }
 
@@ -495,7 +499,7 @@ mod tests {
     fn a_listed_deployer_stays() {
         let start = set(&[D], 1);
         let target = set(&[D, A], 2);
-        assert!(replay(&start, &start.calls_to(&target)).same_as(&target));
+        assert!(start.replayed(&start.calls_to(&target)).same_as(&target));
     }
 
     /// Owners removed from the middle, the head and the tail, under a
@@ -504,7 +508,7 @@ mod tests {
     fn removals_keep_every_intermediate_threshold_valid() {
         let start = set(&[A, B, C, D], 4);
         let target = set(&[B], 1);
-        assert!(replay(&start, &start.calls_to(&target)).same_as(&target));
+        assert!(start.replayed(&start.calls_to(&target)).same_as(&target));
     }
 
     /// A matching set, in another order, needs nothing.

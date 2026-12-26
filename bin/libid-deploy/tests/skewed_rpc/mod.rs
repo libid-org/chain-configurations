@@ -243,7 +243,7 @@ impl Upstream {
                     .expect("data serializes"),
                 ),
             };
-            return (status, reply(call.id, ResponsePayload::Failure(refusal)));
+            return (status, call.id.reply(ResponsePayload::Failure(refusal)));
         }
         if let Some((_, at)) = READS.iter().find(|(method, _)| *method == call.method) {
             match (self.skew, call.named_block(*at)) {
@@ -251,14 +251,11 @@ impl Upstream {
                 (Skew::UnseenBlock(reads), Some(_)) if self.among_first(reads) => {
                     return (
                         StatusCode::OK,
-                        reply(
-                            call.id,
-                            ResponsePayload::Failure(ErrorPayload {
-                                code: -32000,
-                                message: "header not found".into(),
-                                data: None,
-                            }),
-                        ),
+                        call.id.reply(ResponsePayload::Failure(ErrorPayload {
+                            code: -32000,
+                            message: "header not found".into(),
+                            data: None,
+                        })),
                     );
                 }
                 _ => {}
@@ -279,7 +276,7 @@ impl Upstream {
                 };
                 return (
                     StatusCode::OK,
-                    reply(call.id, ResponsePayload::Failure(failure)),
+                    call.id.reply(ResponsePayload::Failure(failure)),
                 );
             }
         }
@@ -308,7 +305,7 @@ impl Upstream {
         {
             return (StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
         }
-        (StatusCode::OK, reply(call.id, payload))
+        (StatusCode::OK, call.id.reply(payload))
     }
 
     /// Whether this request is one of the first `count` that the skew
@@ -356,9 +353,16 @@ impl Upstream {
     }
 }
 
-/// The response to request `id`.
-fn reply(id: Id, payload: ResponsePayload) -> Bytes {
-    serde_json::to_vec(&Response { id, payload })
-        .expect("response serializes")
-        .into()
+/// Answers a request by its id.
+trait Replies {
+    /// The response to the request.
+    fn reply(self, payload: ResponsePayload) -> Bytes;
+}
+
+impl Replies for Id {
+    fn reply(self, payload: ResponsePayload) -> Bytes {
+        serde_json::to_vec(&Response { id: self, payload })
+            .expect("response serializes")
+            .into()
+    }
 }

@@ -69,11 +69,7 @@ use libid_contracts::{
         factory::LibidFactory,
         identity::IdentityRegistry,
     },
-    factory::{
-        predict_address,
-        FactoryGenesis,
-        CREATE2_DEPLOYER,
-    },
+    factory::CREATE2_DEPLOYER,
     Artifacts,
 };
 use serde::Serialize;
@@ -85,7 +81,6 @@ use crate::{
     },
     config::NetworkConfig,
     entry_point,
-    names,
     platforms::{
         JwtRootsList,
         Platform,
@@ -634,14 +629,4 @@ impl Planner<'_> {
             owner,
         });
     }
-}
-
-/// The canonical address a component would land at under `genesis`'s
-/// factory — the prediction the declarative table is built from.
-pub fn predicted(genesis: FactoryGenesis, key: &str) -> Result<Address> {
-    let artifacts = Artifacts::embedded();
-    let factory = genesis.address(&artifacts)?;
-    let name = names::canonical_name(key)
-        .ok_or_else(|| anyhow!("{key} is not a canonical contract"))?;
-    Ok(predict_address(factory, name))
 }

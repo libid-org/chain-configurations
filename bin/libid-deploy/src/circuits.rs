@@ -19,8 +19,8 @@
 //! A Platform Verifier whose verifier holds the vendored code keeps it,
 //! whatever name it was deployed under, so a circuits release that rebuilds
 //! the same verifier deploys and rotates nothing. Otherwise the verifier
-//! goes through the factory under [`factory_name`] — a CREATE3 name carrying
-//! the circuit and the circuits release the crate vendors — so a second
+//! goes through the factory under [`FactoryNamed::factory_name`] — a CREATE3
+//! name carrying the circuit and the circuits release the crate vendors — so a second
 //! apply finds it and sends nothing. A release with new code is a new name,
 //! a new address, and a Platform Verifier upgrade onto an implementation
 //! that pins the new hash, followed by `setTrustRoots`.
@@ -62,16 +62,23 @@ pub fn version() -> Result<String> {
     Ok(circuits::version(&Artifacts::embedded())?)
 }
 
-/// The CREATE3 name `circuit`'s verifier deploys under when no Platform
-/// Verifier uses one with the vendored code.
-///
-/// Not in [`crate::names`]' canonical table, which holds the entry
-/// contracts a network file declares: the Platform Verifier that pins a
-/// circuit verifier references it. The version is part of the name because
-/// a Honk verifier IS its verification key, so a release with new code
-/// lands at a new address.
-pub fn factory_name(circuit: Circuit) -> Result<String> {
-    Ok(format!("libid.circuits.{}.{}", circuit.name(), version()?))
+/// The name a circuit's verifier takes under the factory.
+pub trait FactoryNamed {
+    /// The CREATE3 name the circuit's verifier deploys under when no Platform
+    /// Verifier uses one with the vendored code.
+    ///
+    /// Not in [`crate::names`]' canonical table, which holds the entry
+    /// contracts a network file declares: the Platform Verifier that pins a
+    /// circuit verifier references it. The version is part of the name because
+    /// a Honk verifier IS its verification key, so a release with new code
+    /// lands at a new address.
+    fn factory_name(self) -> Result<String>;
+}
+
+impl FactoryNamed for Circuit {
+    fn factory_name(self) -> Result<String> {
+        Ok(format!("libid.circuits.{}.{}", self.name(), version()?))
+    }
 }
 
 /// Where a circuit's verifier is on one chain.
@@ -80,7 +87,7 @@ pub enum Site {
     /// A verifier holding the vendored code that a Platform Verifier already
     /// uses, under whatever name it was deployed.
     InUse(Address),
-    /// Where [`factory_name`] lands under the factory.
+    /// Where [`FactoryNamed::factory_name`] lands under the factory.
     Named {
         /// The CREATE3 name.
         name: String,
@@ -150,8 +157,8 @@ impl Verifiers<'_> {
     }
 
     /// Where `circuit`'s verifier is: one a Platform Verifier of the circuit
-    /// already uses with the vendored code, else [`factory_name`]'s address.
-    /// A Platform Verifier that does not answer `honkVerifier()` offers none:
+    /// already uses with the vendored code, else the address of its
+    /// [`FactoryNamed::factory_name`]. A Platform Verifier that does not answer `honkVerifier()` offers none:
     /// the upgrade of its implementation comes later in the run. A read that
     /// failed on the way is an error, never "none".
     pub async fn site(&self, circuit: Circuit) -> Result<Site> {
@@ -186,7 +193,7 @@ impl Verifiers<'_> {
                 }
             }
         }
-        let name = factory_name(circuit)?;
+        let name = circuit.factory_name()?;
         Ok(Site::Named {
             address: predict_address(self.factory, &name),
             name,
@@ -215,7 +222,7 @@ mod tests {
         let version = version().expect("the pin the crate vendors parses");
         let mut names = Vec::new();
         for circuit in Circuit::ALL {
-            let name = factory_name(circuit).unwrap();
+            let name = circuit.factory_name().unwrap();
             assert!(
                 name.starts_with("libid.circuits."),
                 "{name} is not namespaced"
