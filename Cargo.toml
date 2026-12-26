@@ -18,5 +18,6 @@ wildcard_imports = "deny"
 
 [workspace.lints.rust]
 redundant_imports = "deny"
+unreachable_pub = "deny"
 unsafe_code = "forbid"
 unused_qualifications = "deny"
