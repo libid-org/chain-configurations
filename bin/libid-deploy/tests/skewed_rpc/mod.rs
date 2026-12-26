@@ -80,7 +80,7 @@ const READS: [(&str, usize); 5] = [
 
 /// What the endpoint gets wrong.
 #[derive(Debug, Clone, Copy)]
-pub enum Skew {
+pub(crate) enum Skew {
     /// A state read at `latest` answers from the block before the head: the
     /// backend serving it has not seen the block that mined the transaction
     /// just confirmed. The latest block it names is that block too. A read
@@ -112,14 +112,14 @@ pub enum Skew {
 }
 
 /// The endpoint, serving until it is dropped.
-pub struct SkewedRpc {
+pub(crate) struct SkewedRpc {
     endpoint: String,
     server: JoinHandle<()>,
 }
 
 impl SkewedRpc {
     /// Serve on a free local port, forwarding to `upstream` with `skew`.
-    pub async fn start(upstream: Url, skew: Skew) -> Self {
+    pub(crate) async fn start(upstream: Url, skew: Skew) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let endpoint = format!("http://{}", listener.local_addr().expect("addr"));
         let upstream = Upstream {
@@ -167,7 +167,7 @@ impl SkewedRpc {
     }
 
     /// `http://127.0.0.1:<port>`.
-    pub fn endpoint(&self) -> &str {
+    pub(crate) fn endpoint(&self) -> &str {
         &self.endpoint
     }
 }
