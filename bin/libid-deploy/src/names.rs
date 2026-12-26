@@ -33,10 +33,7 @@
 use std::fmt::Write;
 
 use alloy::primitives::Address;
-use anyhow::{
-    anyhow,
-    Result,
-};
+use anyhow::Result;
 use libid_contracts::{
     factory::{
         predict_address,
@@ -193,16 +190,12 @@ pub fn canonical_name(key: &str) -> Option<&'static str> {
         .map(|c| c.name)
 }
 
-/// The addresses one deployer's factory gives the canonical contracts. The
-/// same on every EVM chain that deployer deploys to. Pure computation — no RPC.
+/// The addresses that follow from a deployer alone.
 pub trait CanonicalAddresses {
     /// Render the full address table: the CREATE2 deployer, the factory, and
-    /// every canonical contract.
+    /// every canonical contract. The same on every EVM chain that deployer
+    /// deploys to. Pure computation — no RPC.
     fn render_address_table(self) -> Result<String>;
-
-    /// The address the component under `[contracts]` key `key` would land at —
-    /// the prediction the declarative table is built from.
-    fn predicted(self, key: &str) -> Result<Address>;
 }
 
 impl CanonicalAddresses for FactoryGenesis {
@@ -249,14 +242,6 @@ impl CanonicalAddresses for FactoryGenesis {
             );
         }
         Ok(out)
-    }
-
-    fn predicted(self, key: &str) -> Result<Address> {
-        let artifacts = Artifacts::embedded();
-        let factory = self.address(&artifacts)?;
-        let name = canonical_name(key)
-            .ok_or_else(|| anyhow!("{key} is not a canonical contract"))?;
-        Ok(predict_address(factory, name))
     }
 }
 

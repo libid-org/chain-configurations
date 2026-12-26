@@ -116,10 +116,7 @@ use libid_deploy::{
         EntryPointRelease,
     },
     funding::TopUp,
-    names::{
-        self,
-        CanonicalAddresses,
-    },
+    names,
     plan::{
         Plan,
         Status,
@@ -2388,7 +2385,7 @@ fn the_cli_applies_the_committed_file_through_rpc_url() {
         "{stdout}"
     );
     for c in names::CANONICAL_CONTRACTS {
-        let addr = genesis().predicted(c.key).unwrap();
+        let addr = predict_address(factory_address(), c.name);
         assert!(
             stdout.contains(&format!("contracts.{} = {addr:#x}", c.key)),
             "{} missing from the summary:\n{stdout}",
