@@ -128,7 +128,7 @@ impl Pay<'_> {
         let signature = key.sign_payment(tx).await?;
         let label = format!("Safe.execTransaction({hash:#x})");
         let sent = async {
-            ISafe::new(safe, &self.applier.provider)
+            let receipt = ISafe::new(safe, &self.applier.provider)
                 .call_builder(&tx.exec(signature))
                 .from(self.applier.sender)
                 .value(deployer_adds)
@@ -138,7 +138,8 @@ impl Pay<'_> {
                 .get_receipt()
                 .await
                 .map_err(|e| anyhow!("{label} confirmation failed: {e}"))?
-                .succeeded(&label)
+                .succeeded(&label)?;
+            anyhow::Ok(receipt)
         };
         let receipt = timeout(RECEIPT_DEADLINE, sent).await.with_context(|| {
             format!(
