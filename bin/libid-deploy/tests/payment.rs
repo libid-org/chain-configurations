@@ -514,8 +514,35 @@ async fn a_run_without_a_signer_checks_and_shows_the_payment() {
     }
 }
 
-/// A file names the chain's refund payer or does not load, and a payment to
-/// anyone else, or of nothing, cannot be made.
+/// A file that names another receiver than the chain's refund payer does not
+/// load, nor does one without the Safe the payment leaves.
+#[tokio::test]
+async fn a_file_with_another_receiver_or_without_the_safe_does_not_load() {
+    let chain = Chain::start(LOCAL).await;
+    let path = chain.file(700, 0, 0);
+    let body = std::fs::read_to_string(&path).unwrap();
+    let payer = format!("refund_payer = \"{:#x}\"", refund_payer(LOCAL).unwrap());
+    let other = format!("refund_payer = \"{:#x}\"", refund_payer(1).unwrap());
+    let safe = body.find("[safes.registry_fees]").expect("the Safe");
+    let payment = body.find("[payment]").expect("the payment");
+    for (changed, reason) in [
+        (
+            body.replace(&payer, &other),
+            "the one address a payment goes to",
+        ),
+        (
+            format!("{}{}", &body[..safe], &body[payment..]),
+            "safes.registry_fees, which is not declared",
+        ),
+    ] {
+        std::fs::write(&path, changed).unwrap();
+        let refusal = format!("{:#}", NetworkConfig::load(&path).expect_err("refused"));
+        assert!(refusal.contains(reason), "{refusal}");
+    }
+}
+
+/// A payment to anyone but the chain's refund payer, or of nothing, cannot be
+/// made.
 #[test]
 fn a_payment_goes_to_the_refund_payer_of_its_chain_alone() {
     let safe = Address::repeat_byte(0x5a);

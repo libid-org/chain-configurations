@@ -3,10 +3,7 @@
 use std::fmt::Write;
 
 use alloy::{
-    primitives::{
-        Address,
-        U256,
-    },
+    primitives::Address,
     providers::Provider,
     sol_types::SolEvent,
 };
@@ -159,19 +156,11 @@ impl Pay<'_> {
                 receipt.transaction_hash
             );
         }
-        let payer: U256 = self
-            .applier
-            .provider
-            .get_balance(tx.to())
-            .block_id(receipt.block())
-            .await
-            .map_err(|e| anyhow!("paid, but the payer's balance read failed: {e}"))?;
         tracing::info!(
             tx = %receipt.transaction_hash,
             safe_tx = %hash,
             amount = %tx.amount(),
             %deployer_adds,
-            payer_holds = %payer,
             "paid"
         );
         Ok(())
