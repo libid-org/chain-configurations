@@ -8,6 +8,7 @@ use std::path::{
 };
 
 use alloy::{
+    hex,
     network::EthereumWallet,
     node_bindings::{
         Anvil,
@@ -58,7 +59,6 @@ use libid_deploy::{
 };
 
 sol! {
-    #[sol(rpc)]
     interface ISafeHash {
         function getTransactionHash(
             address to,
@@ -188,8 +188,7 @@ impl Chain {
     /// whole refusal.
     async fn pay(&self, path: &Path) -> Result<Standing, String> {
         let cfg = NetworkConfig::load(path).expect("config loads");
-        let key =
-            SignerSource::PrivateKey(alloy::hex::encode(self.anvil.keys()[0].to_bytes()));
+        let key = SignerSource::PrivateKey(hex::encode(self.anvil.keys()[0].to_bytes()));
         let pay = Applier::connect(&cfg, &self.rpc(&cfg), &key, Options::default())
             .await
             .expect("connects")
@@ -203,6 +202,15 @@ impl Chain {
         Ok(standing)
     }
 
+    /// The deployer's next nonce, which `pay` moves behind this provider's
+    /// back.
+    async fn next_nonce(&self) -> u64 {
+        self.provider
+            .get_transaction_count(self.deployer)
+            .await
+            .unwrap()
+    }
+
     async fn held(&self) -> Held {
         let payer = refund_payer(LOCAL).unwrap();
         Held {
@@ -213,11 +221,7 @@ impl Chain {
                 .unwrap(),
             safe: self.provider.get_balance(self.safe()).await.unwrap(),
             payer: self.provider.get_balance(payer).await.unwrap(),
-            deployer_sent: self
-                .provider
-                .get_transaction_count(self.deployer)
-                .await
-                .unwrap(),
+            deployer_sent: self.next_nonce().await,
         }
     }
 
@@ -236,6 +240,7 @@ impl Chain {
         let current = safe.owner_set(&self.provider).await.unwrap();
         ISafe::new(safe.address(), &self.provider)
             .call_builder(&safe.exec_batch(&current.calls_to(&target)))
+            .nonce(self.next_nonce().await)
             .send()
             .await
             .unwrap()
@@ -248,6 +253,7 @@ impl Chain {
     async fn send_raw(&self, call: &ISafeCalls::execTransactionCall) -> bool {
         ISafe::new(self.safe(), &self.provider)
             .call_builder(call)
+            .nonce(self.next_nonce().await)
             .gas(500_000)
             .send()
             .await
@@ -259,7 +265,7 @@ impl Chain {
     }
 
     async fn signature(&self, payment: &SafePayment) -> Bytes {
-        SignerSource::PrivateKey(alloy::hex::encode(self.anvil.keys()[0].to_bytes()))
+        SignerSource::PrivateKey(hex::encode(self.anvil.keys()[0].to_bytes()))
             .key(None)
             .await
             .unwrap()
@@ -278,19 +284,19 @@ async fn the_hash_is_the_safes_own_on_each_chain() {
         let to = refund_payer(chain_id).unwrap();
         let ours =
             SafePayment::new(chain_id, chain.safe(), to, U256::from(700), 3).unwrap();
-        let theirs = ISafeHash::new(chain.safe(), &chain.provider)
-            .getTransactionHash(
+        let theirs = ISafe::new(chain.safe(), &chain.provider)
+            .call_builder(&ISafeHash::getTransactionHashCall {
                 to,
-                U256::from(700),
-                Bytes::new(),
-                0,
-                U256::ZERO,
-                U256::ZERO,
-                U256::ZERO,
-                Address::ZERO,
-                Address::ZERO,
-                U256::from(3),
-            )
+                value: U256::from(700),
+                data: Bytes::new(),
+                operation: 0,
+                safeTxGas: U256::ZERO,
+                baseGas: U256::ZERO,
+                gasPrice: U256::ZERO,
+                gasToken: Address::ZERO,
+                refundReceiver: Address::ZERO,
+                _nonce: U256::from(3),
+            })
             .call()
             .await
             .unwrap();
