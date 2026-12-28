@@ -16,6 +16,7 @@
 mod checks;
 mod evm;
 mod funding;
+mod payment;
 mod safes;
 mod splitter;
 
@@ -219,6 +220,7 @@ impl Plan {
         planner.safes().await?;
         planner.entry_point().await?;
         planner.funding().await?;
+        planner.payment().await?;
 
         Ok(Plan {
             network: cfg.network.name.clone(),

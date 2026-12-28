@@ -35,10 +35,12 @@
 
 mod entry_point;
 mod funding;
+mod payment;
 mod repoint;
 mod safes;
 mod splitter;
 
+pub use payment::Pay;
 pub use repoint::{
     Repoint,
     Repointed,
@@ -55,10 +57,7 @@ use std::{
 
 use alloy::{
     contract::RawCallBuilder,
-    network::{
-        EthereumWallet,
-        TransactionBuilder,
-    },
+    network::TransactionBuilder,
     primitives::{
         utils::Unit,
         Address,
@@ -146,7 +145,10 @@ use crate::{
         DevChain,
         RpcEndpoint,
     },
-    signer::SignerSource,
+    signer::{
+        DeployerKey,
+        SignerSource,
+    },
     splitter::Version,
 };
 
@@ -372,6 +374,8 @@ impl Summary {
 /// whatever answers.
 pub struct Applier<'a> {
     provider: DynProvider,
+    /// The key `provider` signs with, `None` where it only reads.
+    key: Option<DeployerKey>,
     /// The newest block a receipt of this run named, as `provider` holds it.
     landed: Landed,
     artifacts: Artifacts,
@@ -389,9 +393,9 @@ pub struct Applier<'a> {
     circuits: BTreeMap<Circuit, Site>,
 }
 
-/// How long an upgrade waits for its receipt: a transaction that the node
+/// How long an upgrade or a payment waits for its receipt: a transaction that the node
 /// dropped, or another took the nonce of, never has one.
-const UPGRADE_DEADLINE: Duration = Duration::from_secs(300);
+const RECEIPT_DEADLINE: Duration = Duration::from_secs(300);
 
 impl<'a> Applier<'a> {
     /// Sign with `signer` against `rpc`, once it reports the chain id `cfg`
@@ -402,9 +406,10 @@ impl<'a> Applier<'a> {
         signer: &SignerSource,
         opts: Options,
     ) -> Result<Self> {
-        let (wallet, sender) = signer.build_wallet(None).await?;
+        let key = signer.key(None).await?;
+        let sender = key.address();
         tracing::info!(signer = %signer.describe(), "signing");
-        Self::over(cfg, rpc, Some(wallet), sender, opts).await
+        Self::over(cfg, rpc, Some(key), sender, opts).await
     }
 
     /// Reads as the declared owner, or as the deployer where the file declares
@@ -418,10 +423,19 @@ impl<'a> Applier<'a> {
         Self::over(cfg, rpc, None, sender, Options::default()).await
     }
 
+    /// Reads as the deployer and signs nothing.
+    pub async fn read_only_deployer(
+        cfg: &'a NetworkConfig,
+        rpc: &RpcEndpoint,
+    ) -> Result<Self> {
+        let sender = cfg.accounts.deployer_address()?;
+        Self::over(cfg, rpc, None, sender, Options::default()).await
+    }
+
     async fn over(
         cfg: &'a NetworkConfig,
         rpc: &RpcEndpoint,
-        wallet: Option<EthereumWallet>,
+        key: Option<DeployerKey>,
         sender: Address,
         opts: Options,
     ) -> Result<Self> {
@@ -447,8 +461,8 @@ impl<'a> Applier<'a> {
                 .layer(Landed::retry()),
         );
         let builder = ProviderBuilder::new();
-        let provider = match wallet {
-            Some(wallet) => builder.wallet(wallet).connect_client(client).erased(),
+        let provider = match &key {
+            Some(key) => builder.wallet(key.wallet()).connect_client(client).erased(),
             None => builder.connect_client(client).erased(),
         };
 
@@ -469,6 +483,7 @@ impl<'a> Applier<'a> {
         let factory = cfg.accounts.factory_genesis()?.address(&artifacts)?;
         Ok(Self {
             provider,
+            key,
             landed,
             artifacts,
             cfg,
@@ -1573,10 +1588,10 @@ impl<'a> Applier<'a> {
                 self.sender
             )
         };
-        let receipt = timeout(UPGRADE_DEADLINE, sent).await.with_context(|| {
+        let receipt = timeout(RECEIPT_DEADLINE, sent).await.with_context(|| {
             format!(
                 "{contract} at {proxy:#x}: no receipt of its upgradeToAndCall within \
-                 {UPGRADE_DEADLINE:?}. The transaction may still land: see what {:#x} \
+                 {RECEIPT_DEADLINE:?}. The transaction may still land: see what {:#x} \
                  has pending before another run",
                 self.sender
             )

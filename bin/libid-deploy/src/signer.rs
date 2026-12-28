@@ -17,12 +17,13 @@ use alloy::{
     network::EthereumWallet,
     primitives::{
         Address,
+        Bytes,
         FixedBytes,
     },
     signers::{
         aws::AwsSigner,
         local::PrivateKeySigner,
-        // Brings `address()` into scope; it is not an inherent method.
+        // Brings `address()` and `sign_hash()` into scope.
         Signer,
     },
 };
@@ -32,6 +33,8 @@ use anyhow::{
     Result,
 };
 use aws_config::timeout::TimeoutConfig;
+
+use crate::payment::SafePayment;
 
 /// How long one request to KMS may take, and one operation with its retries.
 const KMS_ATTEMPT_DEADLINE: Duration = Duration::from_secs(15);
@@ -79,12 +82,9 @@ impl SignerSource {
         }
     }
 
-    /// Build a wallet and report the address it signs as. `chain_id` is
-    /// stamped into the signer for EIP-155 replay protection.
-    pub async fn build_wallet(
-        &self,
-        chain_id: Option<u64>,
-    ) -> Result<(EthereumWallet, Address)> {
+    /// The key itself, ready to sign. `chain_id` is stamped into the signer
+    /// for EIP-155 replay protection.
+    pub async fn key(&self, chain_id: Option<u64>) -> Result<DeployerKey> {
         match self {
             Self::PrivateKey(hex_key) => {
                 let raw = hex_key.strip_prefix("0x").unwrap_or(hex_key);
@@ -99,8 +99,7 @@ impl SignerSource {
                 if let Some(id) = chain_id {
                     signer.set_chain_id(Some(id));
                 }
-                let address = signer.address();
-                Ok((EthereumWallet::from(signer), address))
+                Ok(DeployerKey(Backend::Local(signer)))
             }
             Self::Kms(key_id) => {
                 // `defaults()` requires an explicit behaviour version so an
@@ -126,10 +125,47 @@ impl SignerSource {
                     .map_err(|e| {
                         anyhow!("failed to create KMS signer for {key_id}: {e}")
                     })?;
-                let address = signer.address();
-                Ok((EthereumWallet::from(signer), address))
+                Ok(DeployerKey(Backend::Kms(signer)))
             }
         }
+    }
+}
+
+/// The deployer's key. It signs transactions, through [`Self::wallet`], and
+/// payments of a Safe.
+pub struct DeployerKey(Backend);
+
+enum Backend {
+    Local(PrivateKeySigner),
+    Kms(AwsSigner),
+}
+
+impl DeployerKey {
+    /// The address it signs as.
+    pub fn address(&self) -> Address {
+        match &self.0 {
+            Backend::Local(signer) => signer.address(),
+            Backend::Kms(signer) => signer.address(),
+        }
+    }
+
+    /// A wallet that signs transactions with it.
+    pub fn wallet(&self) -> EthereumWallet {
+        match &self.0 {
+            Backend::Local(signer) => EthereumWallet::from(signer.clone()),
+            Backend::Kms(signer) => EthereumWallet::from(signer.clone()),
+        }
+    }
+
+    /// Its signature of `payment`, as a Safe takes one from an owner.
+    pub async fn sign_payment(&self, payment: &SafePayment) -> Result<Bytes> {
+        let hash = payment.hash();
+        let signature = match &self.0 {
+            Backend::Local(signer) => signer.sign_hash(&hash).await,
+            Backend::Kms(signer) => signer.sign_hash(&hash).await,
+        }
+        .map_err(|e| anyhow!("signing Safe transaction {hash:#x} failed: {e}"))?;
+        Ok(Bytes::copy_from_slice(&signature.as_bytes()))
     }
 }
 
@@ -182,7 +218,7 @@ mod tests {
     async fn private_key_derives_the_expected_address() {
         for spec in [ANVIL_KEY.to_owned(), format!("0x{ANVIL_KEY}")] {
             let src = SignerSource::from_spec(&spec).unwrap();
-            let (_, addr) = src.build_wallet(Some(31337)).await.unwrap();
+            let addr = src.key(Some(31337)).await.unwrap().address();
             assert_eq!(addr.to_string().to_lowercase(), ANVIL_ADDR.to_lowercase());
         }
     }

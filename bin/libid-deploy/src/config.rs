@@ -54,6 +54,11 @@ use crate::{
         self,
         CanonicalContract,
     },
+    payment::{
+        Payment,
+        SafePayment,
+        PAYING_SAFE,
+    },
     platforms::{
         self,
         JwtRootsList,
@@ -98,6 +103,10 @@ pub struct NetworkConfig {
     /// `[funding.<name>]`. Only on a chain [`FUNDED_CHAINS`] lists.
     #[serde(default)]
     pub funding: BTreeMap<String, FundingConfig>,
+    /// What the `registry_fees` Safe pays the refund payer: `[payment]`.
+    /// `pay` alone sends it.
+    #[serde(default)]
+    pub payment: Option<PaymentConfig>,
     /// The ERC-4337 EntryPoint the network holds, when it declares one:
     /// `[erc4337]`.
     #[serde(default)]
@@ -508,6 +517,24 @@ impl FundingConfig {
     }
 }
 
+/// `[payment]` — one payment of the `registry_fees` Safe to the refund payer.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaymentConfig {
+    /// The network's refund payer — DECLARED, validated to equal the one
+    /// address [`crate::payment`] names for the chain.
+    pub refund_payer: DeclaredAddress,
+    /// How much the Safe sends, in wei, as a decimal string; above zero.
+    pub amount_wei: String,
+    /// The Safe's nonce the payment uses. A Safe uses each nonce once, so
+    /// another payment names another.
+    pub safe_nonce: u64,
+    /// The most the deployer adds where the Safe holds less than
+    /// `amount_wei`, in wei, as a decimal string; nothing when absent.
+    #[serde(default)]
+    pub deployer_adds_up_to_wei: Option<String>,
+}
+
 /// Whether `name` can key a `[safes]` or `[funding]` table: lowercase
 /// letters, digits and '_'.
 fn is_table_name(name: &str) -> bool {
@@ -632,6 +659,7 @@ impl NetworkConfig {
             .map_err(|e| anyhow!("network {}: {e}", self.network.name))?;
         self.validate_safes()?;
         self.funding()?;
+        self.payment()?;
         Ok(())
     }
 
@@ -764,6 +792,46 @@ impl NetworkConfig {
             );
         }
         Ok(fundings)
+    }
+
+    /// The declared payment, from the declared [`PAYING_SAFE`] to the chain's
+    /// refund payer.
+    pub fn payment(&self) -> Result<Option<Payment>> {
+        let Some(declared) = &self.payment else {
+            return Ok(None);
+        };
+        let safe = self
+            .safes
+            .get(PAYING_SAFE)
+            .with_context(|| {
+                format!("[payment] leaves safes.{PAYING_SAFE}, which is not declared")
+            })?
+            .address
+            .required(&format!("safes.{PAYING_SAFE}.address"))?;
+        let wei = |key: &str, value: &str| -> Result<U256> {
+            value
+                .trim()
+                .parse()
+                .map_err(|e| anyhow!("invalid payment.{key}: {e}"))
+        };
+        let transaction = SafePayment::new(
+            self.network.chain_id,
+            safe,
+            declared.refund_payer.required("payment.refund_payer")?,
+            wei("amount_wei", &declared.amount_wei)?,
+            declared.safe_nonce,
+        )
+        .context("[payment]")?;
+        let deployer_adds_up_to = declared
+            .deployer_adds_up_to_wei
+            .as_deref()
+            .map(|value| wei("deployer_adds_up_to_wei", value))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Some(Payment {
+            transaction,
+            deployer_adds_up_to,
+        }))
     }
 
     /// Every declared Safe: a name of `[a-z0-9_]`, distinct nonzero owners,

@@ -17,6 +17,7 @@
 use std::fmt;
 
 use alloy::{
+    eips::BlockId,
     primitives::{
         address,
         b256,
@@ -33,6 +34,7 @@ use alloy::{
 use anyhow::{
     anyhow,
     bail,
+    Context,
     Result,
 };
 
@@ -57,11 +59,15 @@ sol! {
         function getOwners() external view returns (address[] owners);
         /// How many owner signatures a transaction needs.
         function getThreshold() external view returns (uint256 threshold);
+        /// The nonce the next transaction uses.
+        function nonce() external view returns (uint256 nonce);
     }
 
     /// Safe v1.4.1 `SafeL2`'s setup, owner manager and execution, sent
     /// through an [`ISafe`] instance's `call_builder`.
     interface ISafeCalls {
+        /// A transaction of the Safe was executed.
+        event ExecutionSuccess(bytes32 indexed txHash, uint256 payment);
         /// Initializes a fresh proxy.
         function setup(
             address[] _owners,
@@ -345,20 +351,36 @@ impl Safe<'_> {
 
     /// Its owners and threshold on-chain.
     pub async fn owner_set<P: Provider>(&self, provider: &P) -> Result<OwnerSet> {
-        let safe = ISafe::new(self.address(), provider);
-        let owners =
-            safe.getOwners().call().await.map_err(|e| {
-                anyhow!("Safe '{}' getOwners read failed: {e}", self.name)
-            })?;
-        let threshold =
-            safe.getThreshold().call().await.map_err(|e| {
-                anyhow!("Safe '{}' getThreshold read failed: {e}", self.name)
-            })?;
+        Self::owner_set_at(self.address(), provider, BlockId::latest())
+            .await
+            .with_context(|| format!("Safe '{}'", self.name))
+    }
+
+    /// The owners and threshold of the Safe at `address`, as `block` holds
+    /// them.
+    pub async fn owner_set_at<P: Provider>(
+        address: Address,
+        provider: &P,
+        block: BlockId,
+    ) -> Result<OwnerSet> {
+        let safe = ISafe::new(address, provider);
+        let owners = safe
+            .getOwners()
+            .block(block)
+            .call()
+            .await
+            .map_err(|e| anyhow!("getOwners read of {address:#x} failed: {e}"))?;
+        let threshold = safe
+            .getThreshold()
+            .block(block)
+            .call()
+            .await
+            .map_err(|e| anyhow!("getThreshold read of {address:#x} failed: {e}"))?;
         Ok(OwnerSet {
             owners,
-            threshold: threshold.try_into().map_err(|e| {
-                anyhow!("Safe '{}' threshold {threshold}: {e}", self.name)
-            })?,
+            threshold: threshold
+                .try_into()
+                .map_err(|e| anyhow!("threshold {threshold} of {address:#x}: {e}"))?,
         })
     }
 

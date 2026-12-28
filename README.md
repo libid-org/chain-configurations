@@ -295,6 +295,7 @@ KMS key, which never leaves AWS.
 | `[safes.<name>]` | input + declared | `owners`, `threshold` — what the Safe ends up with; `address` — pre-filled with the address the name predicts, validated against it |
 | `[erc4337]` | input | `entry_point = "0.9"` — the ERC-4337 EntryPoint the network holds, at Ethereum's address. See [ERC-4337 EntryPoint](#erc-4337-entrypoint) |
 | `[funding.<name>]` | input | on a chain the [funded table](#top-ups) lists: `address` — what `apply --fund` tops up from the deployer, never the deployer itself nor a contract or Safe the file declares; `top_up_to_wei` — the balance it tops up to, a decimal string above zero; the targets together stay within the chain's cap. See [Top-ups](#top-ups) |
+| `[payment]` | input | what the `registry_fees` Safe pays the network's refund payer: `refund_payer` — validated to equal the one address the release names for the chain; `amount_wei` — a decimal string above zero; `safe_nonce` — the Safe's nonce the payment uses; `deployer_adds_up_to_wei` — the most the deployer adds where the Safe holds less, a decimal string, nothing when absent. Only `pay` sends it. See [Paying the refund payer](#paying-the-refund-payer) |
 
 ### Fee cap
 
@@ -531,6 +532,50 @@ release:
 
 Entry names are lowercase letters, digits and '_', like Safe names.
 
+## Paying the refund payer
+
+`[payment]` names one payment of the native coin from the `registry_fees`
+Safe to the key that sends refunds:
+
+```toml
+[payment]
+refund_payer = "0x9f5b8e430ee8b68b4741071c740b5b983cc3aefd"
+amount_wei = "124000000000000000"
+safe_nonce = 1
+# deployer_adds_up_to_wei = "0"
+```
+
+```sh
+cargo run -- pay --network networks/ethereum.toml --dry-run
+```
+
+`pay` sends it, in one `execTransaction` of the Safe and nothing else; `apply`
+never does. `src/payment.rs` holds the one receiver of each chain, so another
+takes a release.
+
+- **Once.** The deployer signs the hash of the Safe transaction: chain, Safe,
+  receiver, amount and `safe_nonce`, as a plain call without data, with no gas
+  refund. The Safe takes a nonce once, so the same payment cannot land twice,
+  whoever sends it. A failed transfer reverts everything, the nonce included.
+- **The deployer's part.** Where the Safe holds less than `amount_wei`, the
+  deployer sends what is missing with the same transaction, up to
+  `deployer_adds_up_to_wei`. `pay` computes it from the Safe's balance, so
+  fees that arrive before the run lower it.
+- **What it refuses,** before it signs: a `safe_nonce` above the Safe's next, a
+  Safe the signer cannot sign for alone, a part above its maximum, and a
+  deployer that cannot cover its part.
+- **After the payment** the table may stay. A run whose nonce is used sends
+  nothing and ends with exit code 3, and `plan` shows the line as `ok`. The
+  used nonce may be another transaction's, an owner change for one: the Safe's
+  `ExecutionSuccess` with the printed hash shows the payment.
+- **Another payment** names the next `safe_nonce`. Once sent, a signature is
+  valid until its nonce is used, also after a run that failed. To change a
+  payment that was sent and did not land, first use its nonce up.
+
+`--dry-run` runs the same checks as the file's deployer, without a signer,
+prints every field, the balances and the hash, and ends with the exit code the
+payment would refuse with.
+
 ## Running locally
 
 ```sh
@@ -640,7 +685,8 @@ apply initiates it and, on anvil, completes it by impersonation.
 1. Inputs: `network` (choice), `mode` (`plan` default / `apply`), `upgrade`
    (comma list), `repoint` (comma list of `<component>=<implementation>`:
    the run points these proxies to code that already stands, and applies
-   nothing), `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
+   nothing), `pay` (the run sends the file's `[payment]` and applies nothing),
+   `confirm_fresh_deploy`, `fund` (passes `--fund`: tops up
    each `[funding.<name>]` address on a funded chain), `source`
    (`release` downloads the binary of the tag named in `release`; `branch`,
    for a plan alone, builds with cargo), `release` (with `release`: the tag, such as
@@ -655,7 +701,8 @@ apply initiates it and, on anvil, completes it by impersonation.
    `alias/libid-testnet-deployer`; how a branch's apply is tried is in
    [Trying a branch](#trying-a-branch).
    In both modes it refuses a `repoint` that is no such list or comes with
-   `upgrade`, `confirm_fresh_deploy` or `fund`.
+   `upgrade`, `confirm_fresh_deploy` or `fund`, and a `pay` that comes with any
+   of these.
    `source: release` needs a `release` tag that exists. The guard reads
    the Linux asset's sha256 from the release and shows it in the step
    summary before the approval; the apply job refuses a download with any
@@ -667,7 +714,9 @@ apply initiates it and, on anvil, completes it by impersonation.
    it validates the file against the chain id its public `rpc_url` reports
    and runs `plan` through that endpoint, so a dispatch from any branch can
    plan any network. With `repoint` it also runs `repoint --dry-run`, which
-   shows what the apply job would send. Both render into the step summary.
+   shows what the apply job would send; with `pay`, `pay --dry-run`, which
+   fails the run where the payment cannot go out. All render into the step
+   summary.
 4. With `mode: apply`, an `apply` job in the network's
    environment assumes `AWS_DEPLOYER_ROLE_ARN` via GitHub OIDC in the region
    parsed from the network file; the role trusts this workflow on main
@@ -676,7 +725,7 @@ apply initiates it and, on anvil, completes it by impersonation.
    enabled `ECC_SECG_P256K1`/`SIGN_VERIFY` key, the address derived from
    `get-public-key` via `cast keccak` must equal `accounts.deployer`, the
    address the plan read, and its balance must be nonzero. Then `apply`,
-   or `repoint`, runs through the environment's `RPC_URL` secret and renders into the
+   `repoint` or `pay`, runs through the environment's `RPC_URL` secret and renders into the
    step summary.
 6. There is **no write-back and no PR step**: the file already declares
    every canonical address, so an apply discovers nothing to record — a

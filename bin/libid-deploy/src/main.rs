@@ -23,6 +23,7 @@ use libid_deploy::{
     },
     config::NetworkConfig,
     names::CanonicalAddresses,
+    payment::Standing,
     plan::Plan,
     rpc::RpcEndpoint,
     safes,
@@ -30,7 +31,7 @@ use libid_deploy::{
 };
 use tracing_subscriber::EnvFilter;
 
-/// The exit code of a `repoint` that had nothing to send.
+/// The exit code of a `repoint` or a `pay` that had nothing to send.
 const NOTHING_SENT: u8 = 3;
 
 #[derive(Parser)]
@@ -150,6 +151,28 @@ enum Command {
         /// Run every check as the network file's owner, or its deployer where
         /// it declares none, print what would be sent, and end there. Needs no
         /// signer.
+        #[arg(long, conflicts_with_all = ["signer", "yes"])]
+        dry_run: bool,
+        /// Proceed without the interactive confirmation prompt.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Send the file's `[payment]`: the `registry_fees` Safe pays the
+    /// network's refund payer, in one transaction and nothing else. The
+    /// payment names the Safe's nonce, and the Safe takes each nonce once, so
+    /// a run after the payment sends nothing and ends with exit code 3.
+    Pay {
+        /// Path to the network TOML file.
+        #[arg(long)]
+        network: PathBuf,
+        #[command(flatten)]
+        rpc: Rpc,
+        /// Signer spec, as for `apply`: a key that signs for the Safe alone.
+        #[arg(long)]
+        signer: Option<String>,
+        /// Run every check as the network file's deployer, print the payment,
+        /// and end there, with the exit code the payment would end with. Needs
+        /// no signer.
         #[arg(long, conflicts_with_all = ["signer", "yes"])]
         dry_run: bool,
         /// Proceed without the interactive confirmation prompt.
@@ -325,6 +348,47 @@ async fn main() -> Result<ExitCode> {
                 );
                 return Ok(ExitCode::from(NOTHING_SENT));
             }
+        }
+        Command::Pay {
+            network,
+            rpc,
+            signer,
+            dry_run,
+            yes,
+        } => {
+            let cfg = NetworkConfig::load(&network)?;
+            let rpc = RpcEndpoint::resolve(&cfg, rpc.rpc_url.as_deref())?;
+            let applier = if dry_run {
+                Applier::read_only_deployer(&cfg, &rpc).await?
+            } else {
+                let spec = signer.unwrap_or_else(|| cfg.aws.kms_deployer.clone());
+                let signer = SignerSource::from_spec(&spec)?;
+                Applier::connect(&cfg, &rpc, &signer, apply::Options::default()).await?
+            };
+            let pay = applier.pay().await?;
+            println!(
+                "Payment on {}, chain {} at {}{}:",
+                cfg.network.name,
+                cfg.network.chain_id,
+                rpc.describe(),
+                if dry_run { ", a dry run" } else { "" }
+            );
+            print!("{}", pay.render());
+            if pay.standing == Standing::NonceUsed {
+                println!(
+                    "The nonce is used, and this run paid nothing. The Safe's \
+                     ExecutionSuccess with the hash above shows whether this payment \
+                     used it."
+                );
+                return Ok(ExitCode::from(NOTHING_SENT));
+            }
+            if dry_run {
+                return Ok(ExitCode::SUCCESS);
+            }
+            if !yes {
+                confirm()?;
+            }
+            pay.send().await?;
         }
     }
     Ok(ExitCode::SUCCESS)
