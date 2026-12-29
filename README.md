@@ -395,7 +395,8 @@ Declared-address semantics:
 - After registration apply reads `acceptsBindings` for every platform and
   fails if the registry still refuses one.
 - A transaction without a receipt after five minutes ends the run with its
-  name. It may still land: see what the signer has pending before the next run.
+  name. It may still land: see what the accounts that the error names have
+  pending before the next run.
 
 ## The agent link's fee bound
 
