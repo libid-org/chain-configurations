@@ -1,0 +1,20 @@
+# Which calls of other crates ask the chain, for `co callers lints` of xgreenx/co: it names a loop that asks once for each item.
+# `sends` are the calls that write to the chain or wait for that, so a loop of them is no find.
+
+[[package]]
+name = "libid_contracts"
+calls = ["circuit_codehash_at", "codehash_at", "implementation_of", "rotation_codehash_at"]
+sends = [
+  "deploy_behind_proxy",
+  "deploy_contract",
+  "deploy_contract_from",
+  "deploy_honk_verifier",
+  "deploy_platform_verifier",
+  "deploy_proxy",
+  "deploy_stub_platform_verifier",
+  "deploy_with_ctor",
+  "ensure",
+  "ensure_create2_deployer",
+  "factory_deploy",
+  "upgrade_uups",
+]
