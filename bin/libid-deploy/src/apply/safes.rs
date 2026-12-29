@@ -6,6 +6,7 @@ use anyhow::{
     bail,
     Result,
 };
+use futures_util::future::join_all;
 use libid_contracts::send_once;
 
 use super::Applier;
@@ -26,6 +27,7 @@ impl Applier<'_> {
     /// Create every declared Safe the chain lacks, and set the declared
     /// owners and threshold on each one the deployer can still sign for
     /// alone. A Safe its owners have taken over is reported, never sent to.
+    /// What the chain has of them is read together, ahead of the first send.
     pub(crate) async fn safes(&mut self) -> Result<()> {
         let cfg = self.cfg;
         if cfg.safes.is_empty() {
@@ -48,12 +50,18 @@ impl Applier<'_> {
                 );
             }
         }
-        for (name, declared) in &cfg.safes {
+        let applier = &*self;
+        let safes = join_all(cfg.safes.iter().map(|(name, declared)| async move {
             let safe = Safe {
                 name,
-                deployer: self.sender,
+                deployer: applier.sender,
             };
-            self.safe(safe, declared.owner_set()).await?;
+            let current = applier.safe_owners(&safe).await;
+            (safe, current, declared.owner_set())
+        }))
+        .await;
+        for (safe, current, declared) in safes {
+            self.safe(safe, current?, declared).await?;
         }
         Ok(())
     }
@@ -76,13 +84,29 @@ impl Applier<'_> {
         Ok(())
     }
 
-    /// One Safe: created as the deployer's 1-of-1 when missing, then moved
-    /// onto `declared` in one Safe transaction while the deployer signs
-    /// alone.
-    async fn safe(&mut self, safe: Safe<'_>, declared: OwnerSet) -> Result<()> {
+    /// The owners of a Safe, `None` where the chain has no code at its
+    /// address.
+    async fn safe_owners(&self, safe: &Safe<'_>) -> Result<Option<OwnerSet>> {
+        if !self.code_present(safe.address()).await? {
+            return Ok(None);
+        }
+        safe.owner_set(&self.provider).await.map(Some)
+    }
+
+    /// One Safe: created as the deployer's 1-of-1 when it has no `current`
+    /// owners, then moved onto `declared` in one Safe transaction while the
+    /// deployer signs alone.
+    async fn safe(
+        &mut self,
+        safe: Safe<'_>,
+        current: Option<OwnerSet>,
+        declared: OwnerSet,
+    ) -> Result<()> {
         let address = safe.address();
         let component = format!("safes.{}", safe.name);
-        if !self.code_present(address).await? {
+        let current = if let Some(current) = current {
+            current
+        } else {
             let factory = ISafeProxyFactory::new(PROXY_FACTORY, &self.provider);
             send_once!(
                 factory.call_builder(&safe.create_call()),
@@ -99,9 +123,8 @@ impl Applier<'_> {
             }
             tracing::info!(name = safe.name, %address, "Safe created");
             self.summary.deployed.push((component.clone(), address));
-        }
-
-        let current = safe.owner_set(&self.provider).await?;
+            safe.owner_set(&self.provider).await?
+        };
         if current.same_as(&declared) {
             return Ok(());
         }
