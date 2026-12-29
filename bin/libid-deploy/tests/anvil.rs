@@ -318,6 +318,21 @@ async fn apply_with(path: &Path, opts: apply::Options) -> apply::Summary {
         .expect("apply converges")
 }
 
+/// Who owns the contracts on an anvil: its first key, which signs each apply.
+trait Owner {
+    /// A provider that signs as the owner.
+    fn owner(&self) -> impl Provider;
+}
+
+impl Owner for AnvilInstance {
+    fn owner(&self) -> impl Provider {
+        let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
+        ProviderBuilder::new()
+            .wallet(EthereumWallet::from(key))
+            .connect_http(self.endpoint_url())
+    }
+}
+
 /// An anvil that holds the whole stack, from one apply of the file at `path`.
 struct Applied {
     anvil: AnvilInstance,
@@ -356,10 +371,7 @@ impl Applied {
         contract: &str,
         missing: &str,
     ) -> impl Provider {
-        let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-        let owned = ProviderBuilder::new()
-            .wallet(EthereumWallet::from(key))
-            .connect_http(self.anvil.endpoint_url());
+        let owned = self.anvil.owner();
         let stale_impl = deploy_contract_from(
             &owned,
             Artifacts::embedded().bytecode(contract).unwrap(),
@@ -695,10 +707,7 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     // points the identity registry somewhere else, changes the fee and the
     // fee recipient, and points the Google verifier at the root list's
     // implementation, which answers the same AUTHORITY.
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
+    let owned = applied.anvil.owner();
     IdentityRegistry::new(identity_registry, &owned)
         .setProofVerifier(Address::repeat_byte(0x99))
         .send()
@@ -1419,10 +1428,7 @@ impl Rewire for AnvilInstance {
         }
         // One signer after the copies are in: the deploys above sign with their
         // own nonces.
-        let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-        let owned = ProviderBuilder::new()
-            .wallet(EthereumWallet::from(key))
-            .connect_http(self.endpoint_url());
+        let owned = self.owner();
         for platform in platforms::LAUNCH {
             let proxy = cfg.contracts.address(platform.contracts_key).unwrap();
             let verifier = PlatformVerifierBase::new(proxy, &owned);
@@ -1622,10 +1628,7 @@ async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
         platforms::X.circuit(),
     )
     .await;
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
+    let owned = applied.anvil.owner();
     for proxy in [
         x_proxy,
         cfg.contracts.github_platform_verifier.get().unwrap(),
