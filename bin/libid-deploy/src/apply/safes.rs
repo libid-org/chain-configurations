@@ -7,7 +7,6 @@ use anyhow::{
     Result,
 };
 use futures_util::future::join_all;
-use libid_contracts::send_once;
 
 use super::Applier;
 use crate::{
@@ -108,12 +107,11 @@ impl Applier<'_> {
             current
         } else {
             let factory = ISafeProxyFactory::new(PROXY_FACTORY, &self.provider);
-            send_once!(
+            self.send(
                 factory.call_builder(&safe.create_call()),
-                format!("SafeProxyFactory.createProxyWithNonce({})", safe.name),
-                &self.provider,
-                self.sender
-            )?;
+                &format!("SafeProxyFactory.createProxyWithNonce({})", safe.name),
+            )
+            .await?;
             if !self.code_present(address).await? {
                 bail!(
                     "createProxyWithNonce for Safe '{}' left no code at its predicted \
@@ -144,12 +142,11 @@ impl Applier<'_> {
         }
 
         let exec = safe.exec_batch(&current.calls_to(&declared));
-        send_once!(
+        self.send(
             ISafe::new(address, &self.provider).call_builder(&exec),
-            format!("Safe.execTransaction({})", safe.name),
-            &self.provider,
-            self.sender
-        )?;
+            &format!("Safe.execTransaction({})", safe.name),
+        )
+        .await?;
         let after = safe.owner_set(&self.provider).await?;
         if !after.same_as(&declared) {
             bail!(
