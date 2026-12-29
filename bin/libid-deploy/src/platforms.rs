@@ -227,11 +227,6 @@ pub fn circuits() -> BTreeSet<Circuit> {
     LAUNCH.iter().map(Platform::circuit).collect()
 }
 
-/// The launch platform with this key, or nothing.
-pub fn by_key(key: &str) -> Option<&'static Platform> {
-    LAUNCH.iter().find(|p| p.key == key)
-}
-
 /// The on-chain platform id for a platform key.
 pub fn platform_id(key: &str) -> FixedBytes<32> {
     keccak256(key.as_bytes())
@@ -300,22 +295,23 @@ mod tests {
     /// platform here or named as not launched, never both.
     #[test]
     fn the_launch_list_matches_the_generated_tables() {
+        let launched = |key: &str| LAUNCH.iter().any(|p| p.key == key);
         let not_launched = |key: &str| NOT_LAUNCHED.iter().any(|v| v.platform() == key);
         for profile in profiles::LAUNCH {
             assert!(
-                by_key(profile.platform).is_some() != not_launched(profile.platform),
+                launched(profile.platform) != not_launched(profile.platform),
                 "{} must be launched or named as not launched",
                 profile.platform
             );
         }
         for platform in &platforms::PLATFORMS {
             assert!(
-                by_key(platform.key).is_some() != not_launched(platform.key),
+                launched(platform.key) != not_launched(platform.key),
                 "{} must be launched or named as not launched",
                 platform.key
             );
         }
-        assert!(by_key("discord").is_none());
+        assert!(!launched("discord"));
     }
 
     /// One circuit for both TLSNotary platforms, a separate one each for

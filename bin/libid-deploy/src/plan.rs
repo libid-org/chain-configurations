@@ -150,20 +150,6 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether `apply` would send any transaction beyond the always-resent
-    /// idempotent configuration ops.
-    pub fn has_deploys(&self) -> bool {
-        self.items.iter().any(|i| i.status == Status::Deploy)
-    }
-
-    /// The status recorded for one component, if the plan covers it.
-    pub fn status_of(&self, component: &str) -> Option<Status> {
-        self.items
-            .iter()
-            .find(|i| i.component == component)
-            .map(|i| i.status)
-    }
-
     /// Render for humans.
     pub fn render(&self) -> String {
         use std::fmt::Write;
