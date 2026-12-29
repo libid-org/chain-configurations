@@ -3903,6 +3903,9 @@ trait Unmined {
         &self,
         run: impl Future<Output = anyhow::Result<T>>,
     ) -> String;
+
+    /// The same of an apply of `path`.
+    async fn apply_unmined(&self, path: &Path, opts: apply::Options) -> String;
 }
 
 impl Unmined for AnvilInstance {
@@ -3951,6 +3954,15 @@ impl Unmined for AnvilInstance {
             .expect("the run ends by itself");
         format!("{:#}", ended.expect_err("no block takes it"))
     }
+
+    async fn apply_unmined(&self, path: &Path, opts: apply::Options) -> String {
+        let cfg = NetworkConfig::load(path).expect("config loads");
+        let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+        let applier = Applier::connect(&cfg, &cfg.file_rpc(), &signer, opts)
+            .await
+            .expect("apply connects");
+        self.refusal_unmined(applier.run(path)).await
+    }
 }
 
 /// A transaction that no block takes ends the run with what to look at.
@@ -3967,28 +3979,16 @@ async fn repoint_waits_for_a_receipt_only_so_long() {
     assert!(error.contains(&proxy), "{error}");
 }
 
-/// The error of an apply of `path` on `anvil` whose first send no block takes.
-async fn apply_unmined(
-    anvil: &AnvilInstance,
-    path: &Path,
-    opts: apply::Options,
-) -> String {
-    let cfg = NetworkConfig::load(path).expect("config loads");
-    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
-    let applier = Applier::connect(&cfg, &cfg.file_rpc(), &signer, opts)
-        .await
-        .expect("apply connects");
-    anvil.refusal_unmined(applier.run(path)).await
-}
-
 /// Apply names the setting whose transaction no block takes.
 #[tokio::test]
 async fn apply_waits_for_a_setting_only_so_long() {
     let applied = Applied::fresh().await;
     let retired = ANVIL_NOTARY.parse().unwrap();
     rotate_notary(&applied.path, Address::repeat_byte(0x42), &[retired]);
-    let error =
-        apply_unmined(&applied.anvil, &applied.path, apply::Options::default()).await;
+    let error = applied
+        .anvil
+        .apply_unmined(&applied.path, apply::Options::default())
+        .await;
     assert!(
         error.contains("NotaryService.setNotary: no receipt"),
         "{error}"
@@ -4003,7 +4003,7 @@ async fn apply_waits_for_an_implementation_only_so_long() {
         upgrades: vec![apply::Upgrade::HandleEscrow],
         ..Default::default()
     };
-    let error = apply_unmined(&applied.anvil, &applied.path, opts).await;
+    let error = applied.anvil.apply_unmined(&applied.path, opts).await;
     assert!(
         error.contains("HandleEscrow (new impl): no receipt"),
         "{error}"
@@ -4026,7 +4026,7 @@ async fn apply_waits_for_a_top_up_only_so_long() {
         fund: true,
         ..Default::default()
     };
-    let error = apply_unmined(&applied.anvil, &applied.path, opts).await;
+    let error = applied.anvil.apply_unmined(&applied.path, opts).await;
     assert!(error.contains("funding.e2e top-up: no receipt"), "{error}");
 }
 
@@ -4040,7 +4040,7 @@ async fn apply_waits_for_the_factory_only_so_long() {
         confirm_fresh_deploy: true,
         ..Default::default()
     };
-    let error = apply_unmined(&anvil, &path, opts).await;
+    let error = anvil.apply_unmined(&path, opts).await;
     assert!(
         error.contains("LibidFactory install: no receipt"),
         "{error}"
