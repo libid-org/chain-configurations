@@ -50,6 +50,7 @@ use hyper::{
     },
     server::conn::http1,
     service::service_fn,
+    Request,
     Response as HttpResponse,
     StatusCode,
 };
@@ -63,7 +64,10 @@ use serde_json::value::{
     RawValue,
 };
 use tokio::{
-    net::TcpListener,
+    net::{
+        TcpListener,
+        TcpStream,
+    },
     task::JoinHandle,
 };
 use url::Url;
@@ -131,36 +135,7 @@ impl SkewedRpc {
         let server = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.expect("accept");
-                let upstream = upstream.clone();
-                tokio::spawn(async move {
-                    let service = service_fn(move |request: hyper::Request<Incoming>| {
-                        let upstream = upstream.clone();
-                        async move {
-                            let asked = request
-                                .uri()
-                                .path_and_query()
-                                .map(ToString::to_string)
-                                .unwrap_or_default();
-                            let body = request
-                                .into_body()
-                                .collect()
-                                .await
-                                .expect("request body")
-                                .to_bytes();
-                            let (status, answer) = upstream.answer(&body, &asked).await;
-                            let response = HttpResponse::builder()
-                                .status(status)
-                                .header("content-type", "application/json")
-                                .body(Full::new(answer))
-                                .expect("response builds");
-                            Ok::<_, Infallible>(response)
-                        }
-                    });
-                    http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await
-                        .expect("serve");
-                });
+                tokio::spawn(upstream.clone().serve(stream));
             }
         });
         Self { endpoint, server }
@@ -228,6 +203,40 @@ struct Upstream {
 }
 
 impl Upstream {
+    /// Answers each request that comes over `stream`, until it closes.
+    async fn serve(self, stream: TcpStream) {
+        let service = service_fn(|request| self.respond(request));
+        http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .expect("serve");
+    }
+
+    /// The response to `request`, with [`Self::answer`]'s status and body.
+    async fn respond(
+        &self,
+        request: Request<Incoming>,
+    ) -> Result<HttpResponse<Full<Bytes>>, Infallible> {
+        let asked = request
+            .uri()
+            .path_and_query()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let body = request
+            .into_body()
+            .collect()
+            .await
+            .expect("request body")
+            .to_bytes();
+        let (status, answer) = self.answer(&body, &asked).await;
+        let response = HttpResponse::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Full::new(answer))
+            .expect("response builds");
+        Ok(response)
+    }
+
     /// The upstream's answer to `body`, sent to the path and query `asked`,
     /// skewed, with its HTTP status.
     async fn answer(&self, body: &[u8], asked: &str) -> (StatusCode, Bytes) {
