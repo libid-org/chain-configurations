@@ -4599,20 +4599,10 @@ async fn the_declared_entry_point_deploys_once_at_its_ethereum_address() {
 /// EntryPoint present and sends nothing for it.
 #[tokio::test]
 async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_network_file(dir.path(), &anvil.endpoint());
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
-    let release = EntryPointRelease::V0_9;
     // The stack and the CREATE2 deployer it installs, before the opt-in.
-    apply_with(
-        &path,
-        apply::Options {
-            confirm_fresh_deploy: true,
-            ..Default::default()
-        },
-    )
-    .await;
+    let applied = Applied::fresh().await;
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
+    let release = EntryPointRelease::V0_9;
 
     let stranger = Address::repeat_byte(0x45);
     provider
@@ -4640,13 +4630,13 @@ async fn an_entry_point_someone_else_deployed_is_left_as_it_is() {
         .await
         .expect("anvil_stopImpersonatingAccount");
 
-    declare_entry_point(&path);
-    let cfg = NetworkConfig::load(&path).expect("config loads");
+    declare_entry_point(&applied.path);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(plan.status_of(entry_point::COMPONENT), Some(Status::Ok));
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
-    let summary = apply_with(&path, apply::Options::default()).await;
+    let summary = apply_with(&applied.path, apply::Options::default()).await;
     assert!(summary.deployed.is_empty(), "{:?}", summary.deployed);
     assert_eq!(
         provider.get_transaction_count(deployer).await.unwrap(),
