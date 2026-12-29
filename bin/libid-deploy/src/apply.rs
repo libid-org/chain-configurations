@@ -48,13 +48,18 @@ pub use repoint::{
 use std::{
     collections::BTreeMap,
     fmt,
+    future::Future,
     path::Path,
     str::FromStr,
     time::Duration,
 };
 
 use alloy::{
-    contract::RawCallBuilder,
+    contract::{
+        CallBuilder,
+        CallDecoder,
+        RawCallBuilder,
+    },
     network::{
         EthereumWallet,
         TransactionBuilder,
@@ -390,9 +395,9 @@ pub struct Applier<'a> {
     circuits: BTreeMap<Circuit, Site>,
 }
 
-/// How long an upgrade waits for its receipt: a transaction that the node
+/// How long a send waits for its receipt: a transaction that the node
 /// dropped, or another took the nonce of, never has one.
-const UPGRADE_DEADLINE: Duration = Duration::from_secs(300);
+const RECEIPT_DEADLINE: Duration = Duration::from_secs(300);
 
 impl<'a> Applier<'a> {
     /// Sign with `signer` against `rpc`, once it reports the chain id `cfg`
@@ -672,10 +677,14 @@ impl<'a> Applier<'a> {
                 self.cfg.network.name
             );
         }
-        ensure_create2_deployer(&self.provider)
-            .await
-            .context("the canonical CREATE2 deployer is the onboarding gate")?;
-        let libid_factory = genesis.ensure(&self.provider, &self.artifacts).await?;
+        self.receipt_of(
+            "CREATE2 deployer install",
+            ensure_create2_deployer(&self.provider),
+        )
+        .await
+        .context("the canonical CREATE2 deployer is the onboarding gate")?;
+        let installed = genesis.ensure(&self.provider, &self.artifacts);
+        let libid_factory = self.receipt_of("LibidFactory install", installed).await?;
 
         // CANARY: after any install the factory must sit at exactly the
         // predicted address. A mismatch (or missing code) means the chain
@@ -747,12 +756,8 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("NotaryService.fee read failed: {e}"))?;
         if on_chain_fee != notary_fee {
-            send_once!(
-                service.setFee(notary_fee),
-                "NotaryService.setFee",
-                &self.provider,
-                self.sender
-            )?;
+            self.send(service.setFee(notary_fee), "NotaryService.setFee")
+                .await?;
             tracing::info!(from_wei = %on_chain_fee, to_wei = %notary_fee, "notary fee set");
             self.summary
                 .configured
@@ -765,12 +770,11 @@ impl<'a> Applier<'a> {
                     anyhow!("NotaryService.feeRecipient read failed: {e}")
                 })?;
             if on_chain_recipient != recipient {
-                send_once!(
+                self.send(
                     service.setFeeRecipient(recipient),
                     "NotaryService.setFeeRecipient",
-                    &self.provider,
-                    self.sender
-                )?;
+                )
+                .await?;
                 tracing::info!(
                     from = %on_chain_recipient,
                     to = %recipient,
@@ -819,12 +823,9 @@ impl<'a> Applier<'a> {
     /// took.
     async fn set_notary(&mut self, key: Address, trusted: bool) -> Result<()> {
         let service = NotaryService::new(self.stack.notary_service, &self.provider);
-        let receipt = send_once!(
-            service.setNotary(key, trusted),
-            "NotaryService.setNotary",
-            &self.provider,
-            self.sender
-        )?;
+        let receipt = self
+            .send(service.setNotary(key, trusted), "NotaryService.setNotary")
+            .await?;
         let on_chain = service
             .isTrustedNotary(key)
             .block(receipt.block())
@@ -917,12 +918,11 @@ impl<'a> Applier<'a> {
                 anyhow!("IdentityRegistry.proofVerifier read failed: {e}")
             })?;
         if wired != proof_verifier {
-            send_once!(
+            self.send(
                 registry.setProofVerifier(proof_verifier),
                 "IdentityRegistry.setProofVerifier",
-                &self.provider,
-                self.sender
-            )?;
+            )
+            .await?;
             tracing::info!(%proof_verifier, "IdentityRegistry dispatches through the proof verifier");
             self.summary.configured.push(format!(
                 "identity registry -> proof verifier {proof_verifier:#x}"
@@ -1057,12 +1057,11 @@ impl<'a> Applier<'a> {
             None => self.roots_notary(list).await?,
         };
         if roots_notary != notary_service {
-            send_once!(
+            self.send(
                 JwtRoots::new(jwt_roots, &self.provider).setNotaryService(notary_service),
-                format!("{}.setNotaryService", list.contract),
-                &self.provider,
-                self.sender
-            )?;
+                &format!("{}.setNotaryService", list.contract),
+            )
+            .await?;
             tracing::info!(
                 %notary_service,
                 "{} verifies through the notary service",
@@ -1117,6 +1116,37 @@ impl<'a> Applier<'a> {
         present && !self.opts.upgrades.contains(&component)
     }
 
+    /// Send `call` from the signer, with its nonce read from the chain, and
+    /// wait for the receipt. A transaction that reverted is an error.
+    async fn send<P: Provider, D: CallDecoder>(
+        &self,
+        call: CallBuilder<P, D>,
+        label: &str,
+    ) -> Result<TransactionReceipt> {
+        let sent = async { send_once!(call, label, &self.provider, self.sender) };
+        self.receipt_of(label, sent).await
+    }
+
+    /// What `sent` gives, a send that waits for its receipt, or an error that
+    /// names `label` once [`RECEIPT_DEADLINE`] is over.
+    async fn receipt_of<T, E>(
+        &self,
+        label: &str,
+        sent: impl Future<Output = Result<T, E>>,
+    ) -> Result<T>
+    where
+        anyhow::Error: From<E>,
+    {
+        let ended = timeout(RECEIPT_DEADLINE, sent).await.with_context(|| {
+            format!(
+                "{label}: no receipt within {RECEIPT_DEADLINE:?}. The transaction may \
+                 still land: see what {:#x} has pending before another run",
+                self.sender
+            )
+        })?;
+        Ok(ended?)
+    }
+
     /// Whether `addr` has code on-chain — the declarative presence check.
     async fn code_present(&self, addr: Address) -> Result<bool> {
         Ok(!self
@@ -1167,12 +1197,11 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending != desired {
-            send_once!(
+            self.send(
                 contract.transferOwnership(desired),
                 "LibidFactory.transferOwnership",
-                &self.provider,
-                sender
-            )?;
+            )
+            .await?;
             tracing::info!(from = %sender, to = %desired, "factory ownership handover initiated");
         }
 
@@ -1239,12 +1268,8 @@ impl<'a> Applier<'a> {
             .await
             .map_err(|e| anyhow!("LibidFactory.pendingOwner read failed: {e}"))?;
         if pending == sender {
-            send_once!(
-                contract.acceptOwnership(),
-                "LibidFactory.acceptOwnership",
-                &self.provider,
-                sender
-            )?;
+            self.send(contract.acceptOwnership(), "LibidFactory.acceptOwnership")
+                .await?;
             tracing::info!(from = %owner, to = %sender, "factory ownership accepted");
             return Ok(());
         }
@@ -1296,13 +1321,12 @@ impl<'a> Applier<'a> {
             name: name.to_string(),
             creationCode: creation_code,
         };
-        send_once!(
+        self.send(
             RawCallBuilder::new_raw(&self.provider, Bytes::from(call.abi_encode()))
                 .to(factory),
-            format!("factory deploy of {name}"),
-            &self.provider,
-            sender
-        )?;
+            &format!("factory deploy of {name}"),
+        )
+        .await?;
         let deployed = contract
             .deployedAt(name.to_string())
             .call()
@@ -1352,15 +1376,17 @@ impl<'a> Applier<'a> {
             return self.factory_deploy_named(name, Bytes::new()).await;
         }
 
-        let implementation = deploy_contract_from(
-            &self.provider,
-            implementation_code,
-            &format!("{contract} (impl)"),
-            Some(self.sender),
-        )
-        .await?;
+        let implementation = self
+            .deploy_implementation(implementation_code, &format!("{contract} (impl)"))
+            .await?;
         let creation_code = self.proxy_creation_code(implementation, init_data)?;
         self.factory_deploy_named(name, creation_code).await
+    }
+
+    /// Deploy `code` via plain CREATE.
+    async fn deploy_implementation(&self, code: Bytes, label: &str) -> Result<Address> {
+        let sent = deploy_contract_from(&self.provider, code, label, Some(self.sender));
+        self.receipt_of(label, sent).await
     }
 
     /// The circuit verifier for `circuit`: the one its Platform Verifiers
@@ -1480,12 +1506,11 @@ impl<'a> Applier<'a> {
             verifier.notaryService().call().await.map_err(|e| {
                 anyhow!("{}.notaryService read failed: {e}", platform.label)
             })?;
-        send_once!(
+        self.send(
             verifier.setTrustRoots(notary, circuit),
-            format!("{}.setTrustRoots", platform.label),
-            &self.provider,
-            self.sender
-        )?;
+            &format!("{}.setTrustRoots", platform.label),
+        )
+        .await?;
         tracing::info!(
             platform = platform.label,
             from = %wired,
@@ -1518,12 +1543,11 @@ impl<'a> Applier<'a> {
         if wired == jwt_roots {
             return Ok(());
         }
-        send_once!(
+        self.send(
             verifier.setJwtRoots(jwt_roots),
-            format!("{}.setJwtRoots", platform.contract()),
-            &self.provider,
-            self.sender
-        )?;
+            &format!("{}.setJwtRoots", platform.contract()),
+        )
+        .await?;
         tracing::info!(
             platform = platform.label,
             %jwt_roots,
@@ -1556,12 +1580,11 @@ impl<'a> Applier<'a> {
         if registered == proxy {
             return Ok(());
         }
-        send_once!(
+        self.send(
             version_set.setVerifier(platform_id, LAUNCH_VERIFIER_VERSION, proxy),
-            format!("CeremonyProofVerifier.setVerifier({})", platform.label),
-            &self.provider,
-            self.sender
-        )?;
+            &format!("CeremonyProofVerifier.setVerifier({})", platform.label),
+        )
+        .await?;
         tracing::info!(
             platform = platform.label,
             version = LAUNCH_VERIFIER_VERSION,
@@ -1600,13 +1623,9 @@ impl<'a> Applier<'a> {
         code: Bytes,
     ) -> Result<Address> {
         let contract = upgrade.contract();
-        let new_impl = deploy_contract_from(
-            &self.provider,
-            code,
-            &format!("{contract} (new impl)"),
-            Some(self.sender),
-        )
-        .await?;
+        let new_impl = self
+            .deploy_implementation(code, &format!("{contract} (new impl)"))
+            .await?;
         self.point(upgrade, proxy, new_impl).await?;
         Ok(new_impl)
     }
@@ -1620,23 +1639,14 @@ impl<'a> Applier<'a> {
         implementation: Address,
     ) -> Result<TransactionReceipt> {
         let contract = component.contract();
-        let sent = async {
-            send_once!(
+        let receipt = self
+            .send(
                 IUUPSUpgradeable::new(proxy, &self.provider)
                     .upgradeToAndCall(implementation, Bytes::new()),
-                format!("{contract}.upgradeToAndCall"),
-                &self.provider,
-                self.sender
+                &format!("{contract}.upgradeToAndCall"),
             )
-        };
-        let receipt = timeout(UPGRADE_DEADLINE, sent).await.with_context(|| {
-            format!(
-                "{contract} at {proxy:#x}: no receipt of its upgradeToAndCall within \
-                 {UPGRADE_DEADLINE:?}. The transaction may still land: see what {:#x} \
-                 has pending before another run",
-                self.sender
-            )
-        })??;
+            .await
+            .with_context(|| format!("{contract} at {proxy:#x}"))?;
         let found = self
             .provider
             .implementation_of(proxy, receipt.block())

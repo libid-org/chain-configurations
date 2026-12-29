@@ -5,10 +5,7 @@ use anyhow::{
     bail,
     Result,
 };
-use libid_contracts::{
-    factory::CREATE2_DEPLOYER,
-    send_once,
-};
+use libid_contracts::factory::CREATE2_DEPLOYER;
 
 use super::Applier;
 use crate::entry_point::{
@@ -30,13 +27,12 @@ impl Applier<'_> {
             tracing::info!(%address, ?release, "EntryPoint present");
             return Ok(());
         }
-        send_once!(
+        self.send(
             RawCallBuilder::new_raw(&self.provider, release.deploy_input()?)
                 .to(CREATE2_DEPLOYER),
-            format!("{COMPONENT} CREATE2 deploy"),
-            &self.provider,
-            self.sender
-        )?;
+            &format!("{COMPONENT} CREATE2 deploy"),
+        )
+        .await?;
         let sender_creator = release.sender_creator();
         for (component, at) in [
             (COMPONENT, address),

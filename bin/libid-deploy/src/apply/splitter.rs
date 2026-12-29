@@ -6,12 +6,9 @@ use anyhow::{
     bail,
     Result,
 };
-use libid_contracts::{
-    bindings::{
-        identity::IdentityRegistry,
-        referral::ReferralSplitter,
-    },
-    send_once,
+use libid_contracts::bindings::{
+    identity::IdentityRegistry,
+    referral::ReferralSplitter,
 };
 
 use super::{
@@ -129,21 +126,13 @@ impl Applier<'_> {
         for change in changes {
             let label = format!("ReferralSplitter.{change}");
             match change {
-                Change::Treasury(treasury) => send_once!(
-                    contract.setTreasury(treasury),
-                    label,
-                    &self.provider,
-                    self.sender
-                )?,
-                Change::Share(share_bps) => send_once!(
-                    contract.setShare(share_bps),
-                    label,
-                    &self.provider,
-                    self.sender
-                )?,
-                Change::Fee(fee) => {
-                    send_once!(contract.setFee(fee), label, &self.provider, self.sender)?
+                Change::Treasury(treasury) => {
+                    self.send(contract.setTreasury(treasury), &label).await?
                 }
+                Change::Share(share_bps) => {
+                    self.send(contract.setShare(share_bps), &label).await?
+                }
+                Change::Fee(fee) => self.send(contract.setFee(fee), &label).await?,
             };
         }
         tracing::info!(%calls, "ReferralSplitter settings converged");

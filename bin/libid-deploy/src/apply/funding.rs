@@ -74,17 +74,19 @@ impl Applier<'_> {
             .block_id(block)
             .await
             .map_err(|e| anyhow!("{label} nonce read failed: {e}"))?;
-        let receipt = RawCallBuilder::new_raw(&self.provider, Bytes::new())
-            .to(funding.address)
-            .value(amount)
-            .nonce(nonce)
-            .send()
-            .await
-            .map_err(|e| anyhow!("{label} send failed: {e}"))?
-            .get_receipt()
-            .await
-            .map_err(|e| anyhow!("{label} confirmation failed: {e}"))?
-            .succeeded(&label)?;
+        let sent = async {
+            RawCallBuilder::new_raw(&self.provider, Bytes::new())
+                .to(funding.address)
+                .value(amount)
+                .nonce(nonce)
+                .send()
+                .await
+                .map_err(|e| anyhow!("{label} send failed: {e}"))?
+                .get_receipt()
+                .await
+                .map_err(|e| anyhow!("{label} confirmation failed: {e}"))
+        };
+        let receipt = self.receipt_of(&label, sent).await?.succeeded(&label)?;
         let after = funding.balance(&self.provider, receipt.block()).await?;
         if after < funding.target {
             tracing::warn!(
