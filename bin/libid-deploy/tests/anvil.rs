@@ -18,6 +18,8 @@ mod skewed_rpc;
 
 use std::{
     collections::BTreeMap,
+    fmt::Debug,
+    future::Future,
     net::TcpListener,
     path::{
         Path,
@@ -3892,45 +3894,144 @@ async fn repoint_stops_at_a_setting_that_reverts() {
     assert_eq!(network.sent().await, sent + 1, "the run stopped there");
 }
 
+/// A chain whose blocks stop coming.
+trait Unmined {
+    /// The error of `run`, whose first transaction no block takes, once it
+    /// has waited 300 s of a clock that is moved on.
+    async fn refusal_unmined<T: Debug>(
+        &self,
+        run: impl Future<Output = anyhow::Result<T>>,
+    ) -> String;
+}
+
+impl Unmined for AnvilInstance {
+    async fn refusal_unmined<T: Debug>(
+        &self,
+        run: impl Future<Output = anyhow::Result<T>>,
+    ) -> String {
+        let provider = ProviderBuilder::new().connect_http(self.endpoint_url());
+        let owner = ANVIL_OWNER.parse().unwrap();
+        let sent = provider.get_transaction_count(owner).await.unwrap();
+        provider.anvil_set_auto_mine(false).await.unwrap();
+        let pending = async {
+            // Nothing announces a transaction in the pool.
+            while provider
+                .get_transaction_count(owner)
+                .pending()
+                .await
+                .unwrap()
+                == sent
+            {
+                sleep(Duration::from_millis(20)).await;
+            }
+            // The clock stands while a blocking task runs, so the run starts no
+            // new call; one that is out is answered before these.
+            pause();
+            let (ends, end) = mpsc::channel::<()>();
+            let stands = spawn_blocking(move || end.recv());
+            for _ in 0..3 {
+                provider.get_transaction_count(owner).await.unwrap();
+            }
+            advance(Duration::from_secs(300)).await;
+            resume();
+            drop(ends);
+            let _closed = stands.await.unwrap();
+        };
+        let both = async { tokio::join!(run, pending) };
+        let (ended, ()) = timeout(Duration::from_secs(330), both)
+            .await
+            .expect("the run ends by itself");
+        format!("{:#}", ended.expect_err("no block takes it"))
+    }
+}
+
 /// A transaction that no block takes ends the run with what to look at.
 #[tokio::test]
 async fn repoint_waits_for_a_receipt_only_so_long() {
     let network = Upgraded::deploy().await;
-    let provider = network.provider();
-    provider.anvil_set_auto_mine(false).await.unwrap();
     let targets = [network.before(apply::Upgrade::HandleEscrow)];
-    let pending = async {
-        let owner = ANVIL_OWNER.parse().unwrap();
-        let sent = network.sent().await;
-        // Nothing announces a transaction in the pool.
-        while provider
-            .get_transaction_count(owner)
-            .pending()
-            .await
-            .unwrap()
-            == sent
-        {
-            sleep(Duration::from_millis(20)).await;
-        }
-        // The clock stands while a blocking task runs, so the run starts no
-        // new call; one that is out is answered before these.
-        pause();
-        let (ends, end) = mpsc::channel::<()>();
-        let stands = spawn_blocking(move || end.recv());
-        for _ in 0..3 {
-            network.sent().await;
-        }
-        advance(Duration::from_secs(300)).await;
-        resume();
-        drop(ends);
-        let _closed = stands.await.unwrap();
-    };
-    let both = async { tokio::join!(network.repoint(&targets), pending) };
-    let (ended, ()) = timeout(Duration::from_secs(330), both)
+    let error = network
+        .anvil
+        .refusal_unmined(network.repoint(&targets))
+        .await;
+    assert!(error.contains("no receipt"), "{error}");
+    let proxy = format!("{:#x}", network.proxy(apply::Upgrade::HandleEscrow));
+    assert!(error.contains(&proxy), "{error}");
+}
+
+/// The error of an apply of `path` on `anvil` whose first send no block takes.
+async fn apply_unmined(
+    anvil: &AnvilInstance,
+    path: &Path,
+    opts: apply::Options,
+) -> String {
+    let cfg = NetworkConfig::load(path).expect("config loads");
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let applier = Applier::connect(&cfg, &cfg.file_rpc(), &signer, opts)
         .await
-        .expect("the run ends by itself");
-    let error = ended.expect_err("no block takes it");
-    assert!(format!("{error:#}").contains("no receipt"), "{error:#}");
+        .expect("apply connects");
+    anvil.refusal_unmined(applier.run(path)).await
+}
+
+/// Apply names the setting whose transaction no block takes.
+#[tokio::test]
+async fn apply_waits_for_a_setting_only_so_long() {
+    let applied = Applied::fresh().await;
+    let retired = ANVIL_NOTARY.parse().unwrap();
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), &[retired]);
+    let error =
+        apply_unmined(&applied.anvil, &applied.path, apply::Options::default()).await;
+    assert!(
+        error.contains("NotaryService.setNotary: no receipt"),
+        "{error}"
+    );
+}
+
+/// Apply names the implementation whose deploy no block takes.
+#[tokio::test]
+async fn apply_waits_for_an_implementation_only_so_long() {
+    let applied = Applied::fresh().await;
+    let opts = apply::Options {
+        upgrades: vec![apply::Upgrade::HandleEscrow],
+        ..Default::default()
+    };
+    let error = apply_unmined(&applied.anvil, &applied.path, opts).await;
+    assert!(
+        error.contains("HandleEscrow (new impl): no receipt"),
+        "{error}"
+    );
+}
+
+/// Apply names the top-up that no block takes.
+#[tokio::test]
+async fn apply_waits_for_a_top_up_only_so_long() {
+    let applied = Applied::declaring(|path| {
+        declare_funding(path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
+    })
+    .await;
+    let opts = apply::Options {
+        fund: true,
+        ..Default::default()
+    };
+    let error = apply_unmined(&applied.anvil, &applied.path, opts).await;
+    assert!(error.contains("funding.e2e top-up: no receipt"), "{error}");
+}
+
+/// Apply names the factory whose install no block takes.
+#[tokio::test]
+async fn apply_waits_for_the_factory_only_so_long() {
+    let anvil = spawn_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+    let opts = apply::Options {
+        confirm_fresh_deploy: true,
+        ..Default::default()
+    };
+    let error = apply_unmined(&anvil, &path, opts).await;
+    assert!(
+        error.contains("LibidFactory install: no receipt"),
+        "{error}"
+    );
 }
 
 /// An existing stack upgraded and given its splitter through an endpoint
