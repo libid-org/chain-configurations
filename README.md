@@ -578,7 +578,7 @@ Upgrade components: `notary-service`, `proof-verifier`, `identity-registry`,
 `handle-escrow`, `google-jwt-roots`, `telegram-jwt-roots`,
 `x-platform-verifier`, `github-platform-verifier`, `google-platform-verifier`,
 `telegram-platform-verifier`, `referral-splitter`; an upgrade of a contract the network does
-not declare is refused before anything is sent. Each is a UUPS
+not declare, or one named twice, is refused before anything is sent. Each is a UUPS
 `upgradeToAndCall`: the entry address, its storage and its owner all
 survive, so an upgrade never moves a canonical address and never disturbs
 a registration. Each upgrade runs inside its component's own step, before

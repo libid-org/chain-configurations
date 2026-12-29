@@ -89,6 +89,7 @@ use anyhow::{
     Context,
     Result,
 };
+use futures_util::future::join_all;
 use libid_contracts::{
     bindings::{
         ceremony::{
@@ -509,9 +510,13 @@ impl<'a> Applier<'a> {
             );
         }
         // An upgrade of a contract this network does not launch would run
-        // nowhere, and one with no implementation to replace changes
-        // nothing; refuse either before anything is sent.
-        for upgrade in &self.opts.upgrades {
+        // nowhere, one with no implementation to replace changes nothing,
+        // and one named twice is a mistake in the list; refuse each before
+        // anything is sent.
+        for (i, upgrade) in self.opts.upgrades.iter().enumerate() {
+            if self.opts.upgrades[..i].contains(upgrade) {
+                bail!("--upgrade names {upgrade} twice — nothing was sent");
+            }
             let key = upgrade.contracts_key();
             if self
                 .cfg
@@ -540,9 +545,11 @@ impl<'a> Applier<'a> {
         // The keys of a service that is there change before any other send.
         // One this run upgrades first may not answer yet: its keys follow the
         // upgrade.
-        if !self.opts.upgrades.contains(&Upgrade::NotaryService)
-            && self.code_present(self.stack.notary_service).await?
-        {
+        let notary_service = self.stack.notary_service;
+        if self.settled(
+            Upgrade::NotaryService,
+            self.code_present(notary_service).await?,
+        ) {
             self.notary_keys().await?;
         }
 
@@ -567,9 +574,12 @@ impl<'a> Applier<'a> {
             && identity_registry_present
             && handle_escrow_present);
         needs_factory_deploy |= self.splitter_deploys(identity_registry_present).await?;
+        let mut roots_lists = Vec::new();
         for list in self.cfg.contracts.jwt_roots_lists()? {
             let declared = self.cfg.contracts.address(list.contracts_key)?;
-            needs_factory_deploy |= !self.code_present(declared).await?;
+            let present = self.code_present(declared).await?;
+            needs_factory_deploy |= !present;
+            roots_lists.push((list, present));
         }
         for platform in self.cfg.contracts.launched()? {
             let declared = self.cfg.contracts.address(platform.contracts_key)?;
@@ -594,9 +604,7 @@ impl<'a> Applier<'a> {
         self.identity_registry(identity_registry_present).await?;
         self.handle_escrow(handle_escrow_present).await?;
         self.referral_splitter().await?;
-        for list in self.cfg.contracts.jwt_roots_lists()? {
-            self.jwt_roots(list).await?;
-        }
+        self.jwt_roots(&roots_lists).await?;
 
         // ── 6. A Platform Verifier per platform, on its circuit's verifier ─
         for platform in self.cfg.contracts.launched()? {
@@ -727,7 +735,7 @@ impl<'a> Applier<'a> {
                 .push(("contracts.notary_service".into(), addr));
         }
 
-        self.upgrade_if_requested("notary_service", notary_service)
+        self.upgrade_if_requested(Upgrade::NotaryService, notary_service)
             .await?;
 
         self.notary_keys().await?;
@@ -780,28 +788,36 @@ impl<'a> Applier<'a> {
     /// one unless it is retired. The retired ones go first, so a run that
     /// stops later has taken them out.
     async fn notary_keys(&mut self) -> Result<()> {
-        let cfg = self.cfg;
-        for retired in &cfg.accounts.retired_notaries {
-            self.set_notary(*retired, false).await?;
-        }
-        if let Some(signer) = cfg.accounts.trusted_notary()? {
-            self.set_notary(signer, true).await?;
+        let accounts = &self.cfg.accounts;
+        let retired = accounts.retired_notaries.iter().map(|key| (*key, false));
+        let wanted: Vec<_> = retired
+            .chain(accounts.trusted_notary()?.map(|signer| (signer, true)))
+            .collect();
+        let trusts =
+            join_all(wanted.iter().map(|(key, _)| self.trusts_notary(*key))).await;
+        for ((key, trusted), on_chain) in wanted.into_iter().zip(trusts) {
+            // A read that failed stops the run at its key's turn, after the
+            // sends for the keys before it.
+            if on_chain? != trusted {
+                self.set_notary(key, trusted).await?;
+            }
         }
         Ok(())
     }
 
-    /// Send `setNotary` for `key` unless the service's trust in it already is
-    /// `trusted`, and check at the receipt's block that it took.
-    async fn set_notary(&mut self, key: Address, trusted: bool) -> Result<()> {
-        let service = NotaryService::new(self.stack.notary_service, &self.provider);
-        let on_chain = service
+    /// Whether the Notary Service trusts `key`.
+    async fn trusts_notary(&self, key: Address) -> Result<bool> {
+        NotaryService::new(self.stack.notary_service, &self.provider)
             .isTrustedNotary(key)
             .call()
             .await
-            .map_err(|e| anyhow!("NotaryService.isTrustedNotary read failed: {e}"))?;
-        if on_chain == trusted {
-            return Ok(());
-        }
+            .map_err(|e| anyhow!("NotaryService.isTrustedNotary read failed: {e}"))
+    }
+
+    /// Send `setNotary` for `key`, and check at the receipt's block that it
+    /// took.
+    async fn set_notary(&mut self, key: Address, trusted: bool) -> Result<()> {
+        let service = NotaryService::new(self.stack.notary_service, &self.provider);
         let receipt = send_once!(
             service.setNotary(key, trusted),
             "NotaryService.setNotary",
@@ -857,7 +873,7 @@ impl<'a> Applier<'a> {
                 .push(("contracts.ceremony_proof_verifier".into(), addr));
         }
 
-        self.upgrade_if_requested("ceremony_proof_verifier", proof_verifier)
+        self.upgrade_if_requested(Upgrade::ProofVerifier, proof_verifier)
             .await
     }
 
@@ -891,7 +907,7 @@ impl<'a> Applier<'a> {
                 .push(("contracts.identity_registry".into(), addr));
         }
 
-        self.upgrade_if_requested("identity_registry", identity_registry)
+        self.upgrade_if_requested(Upgrade::IdentityRegistry, identity_registry)
             .await?;
 
         let registry = IdentityRegistry::new(identity_registry, &self.provider);
@@ -948,7 +964,7 @@ impl<'a> Applier<'a> {
                 .push(("contracts.handle_escrow".into(), addr));
         }
 
-        self.upgrade_if_requested("handle_escrow", handle_escrow)
+        self.upgrade_if_requested(Upgrade::HandleEscrow, handle_escrow)
             .await?;
 
         // The escrow has no setter for its registry, so apply can only check
@@ -970,11 +986,46 @@ impl<'a> Applier<'a> {
         Ok(())
     }
 
-    /// Step 5, a JWT root list, beside the verifier it serves.
-    async fn jwt_roots(&mut self, list: &JwtRootsList) -> Result<()> {
+    /// Step 5, the JWT root lists, each with whether the chain has it. The
+    /// notary services of those that this run neither deploys nor upgrades
+    /// are read together; another list answers only once that is done.
+    async fn jwt_roots(&mut self, lists: &[(&JwtRootsList, bool)]) -> Result<()> {
+        let applier = &*self;
+        let notaries = join_all(lists.iter().map(|&(list, present)| async move {
+            if applier.settled(list.upgrade, present) {
+                Some(applier.roots_notary(list).await)
+            } else {
+                None
+            }
+        }))
+        .await;
+        for (&(list, present), notary) in lists.iter().zip(notaries) {
+            self.jwt_roots_list(list, present, notary).await?;
+        }
+        Ok(())
+    }
+
+    /// The notary service that `list` verifies its rotations through.
+    async fn roots_notary(&self, list: &JwtRootsList) -> Result<Address> {
+        let jwt_roots = self.cfg.contracts.address(list.contracts_key)?;
+        JwtRoots::new(jwt_roots, &self.provider)
+            .notaryService()
+            .call()
+            .await
+            .map_err(|e| anyhow!("{}.notaryService read failed: {e}", list.contract))
+    }
+
+    /// One JWT root list, beside the verifier it serves. `roots_notary` is what
+    /// it answered for its notary service, read here where it is `None`.
+    async fn jwt_roots_list(
+        &mut self,
+        list: &JwtRootsList,
+        present: bool,
+        roots_notary: Option<Result<Address>>,
+    ) -> Result<()> {
         let notary_service = self.stack.notary_service;
         let jwt_roots = self.cfg.contracts.address(list.contracts_key)?;
-        if !self.code_present(jwt_roots).await? {
+        if !present {
             let addr = self
                 .deploy_named_proxy(
                     list.canonical_name,
@@ -998,17 +1049,15 @@ impl<'a> Applier<'a> {
             self.summary.deployed.push((list.component(), addr));
         }
 
-        self.upgrade_if_requested(list.contracts_key, jwt_roots)
-            .await?;
+        self.upgrade_if_requested(list.upgrade, jwt_roots).await?;
 
-        let roots = JwtRoots::new(jwt_roots, &self.provider);
-        let roots_notary =
-            roots.notaryService().call().await.map_err(|e| {
-                anyhow!("{}.notaryService read failed: {e}", list.contract)
-            })?;
+        let roots_notary = match roots_notary {
+            Some(read) => read?,
+            None => self.roots_notary(list).await?,
+        };
         if roots_notary != notary_service {
             send_once!(
-                roots.setNotaryService(notary_service),
+                JwtRoots::new(jwt_roots, &self.provider).setNotaryService(notary_service),
                 format!("{}.setNotaryService", list.contract),
                 &self.provider,
                 self.sender
@@ -1058,6 +1107,13 @@ impl<'a> Applier<'a> {
             contracts: &self.cfg.contracts,
             factory: self.factory,
         }
+    }
+
+    /// Whether the contract of `component`, `present` on the chain or not,
+    /// can be read ahead of its own step: the implementation running today
+    /// may lack a getter that this run's upgrade brings.
+    fn settled(&self, component: Upgrade, present: bool) -> bool {
+        present && !self.opts.upgrades.contains(&component)
     }
 
     /// Whether `addr` has code on-chain — the declarative presence check.
@@ -1375,8 +1431,7 @@ impl<'a> Applier<'a> {
             self.summary.deployed.push((platform.component(), deployed));
         }
 
-        self.upgrade_if_requested(platform.contracts_key, proxy)
-            .await?;
+        self.upgrade_if_requested(platform.upgrade, proxy).await?;
         self.converge_trust_roots(platform, proxy, circuit).await?;
         if let Some(list) = platform.jwt_roots {
             self.converge_jwt_roots(platform, list, proxy).await?;
@@ -1594,34 +1649,31 @@ impl<'a> Applier<'a> {
         Ok(receipt)
     }
 
-    /// Run the `--upgrade`s that name the proxy under `[contracts].<key>`.
+    /// Run `upgrade` on its `proxy` if `--upgrade` names it.
     /// Called from the component's own section, once its proxy has code
     /// and BEFORE anything reads or writes through it: the implementation
     /// running today may predate a getter the wiring reads (a HandleEscrow
     /// from before libid-contracts 0.15 has no `registry()`), and the
-    /// upgrade is what makes that read answer. Nothing to do when no
-    /// upgrade names the component.
-    async fn upgrade_if_requested(&mut self, key: &str, proxy: Address) -> Result<()> {
-        let requested: Vec<Upgrade> = self
-            .opts
-            .upgrades
-            .iter()
-            .copied()
-            .filter(|u| u.contracts_key() == key)
-            .collect();
-        for upgrade in requested {
-            let code = self.implementation_code(upgrade)?;
-            let new_impl = self.upgrade_proxy(upgrade, proxy, code).await?;
-            tracing::info!(
-                contract = upgrade.contract(),
-                %proxy,
-                %new_impl,
-                "proxy upgraded"
-            );
-            self.summary
-                .upgraded
-                .push(format!("{} -> {new_impl:#x}", upgrade.contract()));
+    /// upgrade is what makes that read answer.
+    async fn upgrade_if_requested(
+        &mut self,
+        upgrade: Upgrade,
+        proxy: Address,
+    ) -> Result<()> {
+        if !self.opts.upgrades.contains(&upgrade) {
+            return Ok(());
         }
+        let code = self.implementation_code(upgrade)?;
+        let new_impl = self.upgrade_proxy(upgrade, proxy, code).await?;
+        tracing::info!(
+            contract = upgrade.contract(),
+            %proxy,
+            %new_impl,
+            "proxy upgraded"
+        );
+        self.summary
+            .upgraded
+            .push(format!("{} -> {new_impl:#x}", upgrade.contract()));
         Ok(())
     }
 

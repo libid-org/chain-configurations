@@ -29,6 +29,7 @@ use std::{
 };
 
 use alloy::{
+    consensus::Transaction,
     eips::BlockId,
     network::EthereumWallet,
     node_bindings::{
@@ -796,12 +797,17 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     );
 }
 
-/// Rewrite the file at `path` to trust `notary` and to retire `retired`.
-fn rotate_notary(path: &Path, notary: Address, retired: Address) {
+/// Rewrite the file at `path` to trust `notary` and to retire each of `retired`.
+fn rotate_notary(path: &Path, notary: Address, retired: &[Address]) {
+    let retired = retired
+        .iter()
+        .map(|key| format!("\"{key:#x}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let text = std::fs::read_to_string(path).expect("read the network file");
     let rotated = text.replace(
         &format!("notary = \"{ANVIL_NOTARY}\""),
-        &format!("notary = \"{notary:#x}\"\nretired_notaries = [\"{retired:#x}\"]"),
+        &format!("notary = \"{notary:#x}\"\nretired_notaries = [{retired}]"),
     );
     assert_ne!(rotated, text, "the file declares the notary");
     std::fs::write(path, rotated).expect("write the network file");
@@ -816,7 +822,7 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
     let new = Address::repeat_byte(0x42);
-    rotate_notary(&applied.path, new, old);
+    rotate_notary(&applied.path, new, &[old]);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let planned = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for component in ["notary_service.signer", "notary_service.retired_notary"] {
@@ -853,7 +859,7 @@ async fn apply_retires_the_declared_notary_until_the_file_names_another() {
     let applied = Applied::fresh().await;
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&applied.path, old, old);
+    rotate_notary(&applied.path, old, &[old]);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let retired = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
@@ -882,7 +888,7 @@ async fn apply_retires_the_declared_notary_until_the_file_names_another() {
 
     let new = Address::repeat_byte(0x42);
     write_network_file(applied.dir.path(), &applied.anvil.endpoint());
-    rotate_notary(&applied.path, new, old);
+    rotate_notary(&applied.path, new, &[old]);
     let named = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(named.configured, [format!("notary key {new:#x} trusted")]);
     assert!(service.isTrustedNotary(new).call().await.unwrap());
@@ -901,7 +907,7 @@ async fn apply_sets_the_notary_keys_before_a_step_that_fails() {
         .expect("anvil_setCode");
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&applied.path, Address::repeat_byte(0x42), old);
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), &[old]);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
@@ -924,7 +930,7 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     let applied = Applied::fresh().await;
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&applied.path, Address::repeat_byte(0x42), old);
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), &[old]);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let owned = applied
@@ -946,6 +952,142 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     .await;
     assert_eq!(upgraded.upgraded.len(), 1);
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
+}
+
+/// Every call of a run that has something to set in each step goes out in the
+/// order of the steps, and within a step in the order of the file: a retired
+/// key before the next one, one root list settled before the other is
+/// upgraded, one Safe handed over before the next is created.
+#[tokio::test]
+async fn apply_sends_each_steps_calls_in_the_order_of_the_file() {
+    let applied = Applied::fresh().await;
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let notary_service = cfg.contracts.notary_service.get().unwrap();
+    let google_roots = cfg.contracts.google_jwt_roots.get().unwrap();
+    let telegram_roots = cfg.contracts.telegram_jwt_roots.get().unwrap();
+
+    let owned = applied.anvil.owner();
+    let first: Address = ANVIL_NOTARY.parse().unwrap();
+    let second = Address::repeat_byte(0x41);
+    let next = Address::repeat_byte(0x42);
+    NotaryService::new(notary_service, &owned)
+        .setNotary(second, true)
+        .send()
+        .await
+        .unwrap()
+        .get_receipt()
+        .await
+        .unwrap();
+    for roots in [google_roots, telegram_roots] {
+        GoogleJwtRoots::new(roots, &owned)
+            .setNotaryService(Address::repeat_byte(0x99))
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+    }
+    rotate_notary(&applied.path, next, &[first, second]);
+    declare_safes(&applied.path, &SAFE_OWNERS, 2);
+
+    let before = owned.get_block_number().await.unwrap();
+    let summary = apply_with(
+        &applied.path,
+        apply::Options {
+            upgrades: vec![apply::Upgrade::TelegramJwtRoots],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        summary.configured[..3],
+        [
+            format!("notary key {first:#x} no longer trusted"),
+            format!("notary key {second:#x} no longer trusted"),
+            format!("notary key {next:#x} trusted"),
+        ]
+    );
+
+    let mut sent = Vec::new();
+    for number in before + 1..=owned.get_block_number().await.unwrap() {
+        let block = owned
+            .get_block_by_number(number.into())
+            .full()
+            .await
+            .unwrap()
+            .expect("a mined block");
+        // A deploy names no contract and calls no function.
+        sent.extend(block.transactions.txns().map(|tx| {
+            tx.to()
+                .map(|to| (to, *tx.input().first_chunk().expect("a selector")))
+        }));
+    }
+    let set_notary = Some((notary_service, NotaryService::setNotaryCall::SELECTOR));
+    let set_service = GoogleJwtRoots::setNotaryServiceCall::SELECTOR;
+    let create_safe = Some((
+        safes::PROXY_FACTORY,
+        safes::ISafeProxyFactory::createProxyWithNonceCall::SELECTOR,
+    ));
+    assert_eq!(
+        sent,
+        [
+            set_notary,
+            set_notary,
+            set_notary,
+            Some((google_roots, set_service)),
+            None,
+            Some((
+                telegram_roots,
+                IUUPSUpgradeable::upgradeToAndCallCall::SELECTOR
+            )),
+            Some((telegram_roots, set_service)),
+            create_safe,
+            Some((
+                safe_address("notary_fees"),
+                safes::ISafeCalls::execTransactionCall::SELECTOR
+            )),
+            create_safe,
+        ]
+    );
+}
+
+/// A component named twice is refused before anything is sent.
+#[tokio::test]
+async fn apply_refuses_an_upgrade_named_twice() {
+    let applied = Applied::fresh().await;
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
+    let deployer: Address = ANVIL_OWNER.parse().unwrap();
+    let nonce = provider.get_transaction_count(deployer).await.unwrap();
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let message = Applier::connect(
+        &cfg,
+        &cfg.file_rpc(),
+        &signer,
+        apply::Options {
+            upgrades: vec![
+                apply::Upgrade::HandleEscrow,
+                apply::Upgrade::NotaryService,
+                apply::Upgrade::HandleEscrow,
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("apply connects")
+    .run(&applied.path)
+    .await
+    .expect_err("the escrow is named twice")
+    .to_string();
+    assert!(
+        message.contains("--upgrade names handle-escrow twice"),
+        "got: {message}"
+    );
+    assert_eq!(
+        provider.get_transaction_count(deployer).await.unwrap(),
+        nonce
+    );
 }
 
 /// A proxy whose running implementation predates a getter the wiring reads

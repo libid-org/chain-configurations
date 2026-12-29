@@ -38,8 +38,7 @@ impl Applier<'_> {
             return Ok(false);
         };
         let registry = self.stack.identity_registry;
-        if identity_registry_present
-            && !self.opts.upgrades.contains(&Upgrade::IdentityRegistry)
+        if self.settled(Upgrade::IdentityRegistry, identity_registry_present)
             && !IdentityRegistry::new(registry, &self.provider)
                 .calls_fee_receiver()
                 .await?
@@ -87,7 +86,7 @@ impl Applier<'_> {
                 .push(("contracts.referral_splitter".into(), deployed));
         }
 
-        self.upgrade_if_requested("referral_splitter", splitter.address)
+        self.upgrade_if_requested(Upgrade::ReferralSplitter, splitter.address)
             .await?;
 
         let on_chain = splitter.on_chain(&self.provider, BlockId::latest()).await?;
