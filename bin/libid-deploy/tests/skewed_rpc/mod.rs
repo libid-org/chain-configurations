@@ -17,6 +17,7 @@ use std::{
 use alloy::{
     eips::BlockId,
     primitives::{
+        Address,
         Selector,
         U64,
     },
@@ -113,6 +114,8 @@ pub(crate) enum Skew {
     /// Every `eth_call` of the function with this selector answers an error
     /// of the backend's own, which says nothing about the contract.
     CallUnavailable(Selector),
+    /// The same, but only where the function's first argument is this address.
+    CallAboutUnavailable(Selector, Address),
 }
 
 /// The endpoint, serving until it is dropped.
@@ -169,8 +172,11 @@ struct Call {
 }
 
 impl Call {
-    /// Whether the transaction at `params[0]` calls the function `selector`.
-    fn calls(&self, selector: Selector) -> bool {
+    /// Whether the transaction at `params[0]` calls the function `selector`,
+    /// with `about` as its first argument where one is given.
+    fn calls(&self, selector: Selector, about: Option<Address>) -> bool {
+        let mut start = selector.to_vec();
+        start.extend(about.iter().flat_map(|address| address.into_word()));
         self.params
             .first()
             .map(|tx| {
@@ -178,7 +184,7 @@ impl Call {
                     .expect("a transaction request")
             })
             .and_then(|tx| tx.input.into_input())
-            .is_some_and(|input| input.starts_with(selector.as_slice()))
+            .is_some_and(|input| input.starts_with(&start))
     }
 
     /// The block this read names at `params[at]`: `None` for `latest` or
@@ -276,8 +282,13 @@ impl Upstream {
         {
             self.lag(&mut call.params, 0).await;
         }
-        if let Skew::CallUnavailable(selector) = self.skew {
-            if call.method == "eth_call" && call.calls(selector) {
+        let unavailable = match self.skew {
+            Skew::CallUnavailable(selector) => Some((selector, None)),
+            Skew::CallAboutUnavailable(selector, about) => Some((selector, Some(about))),
+            _ => None,
+        };
+        if let Some((selector, about)) = unavailable {
+            if call.method == "eth_call" && call.calls(selector, about) {
                 let failure = ErrorPayload {
                     code: -32000,
                     message: "backend unavailable".into(),
