@@ -25,6 +25,7 @@ use std::{
         Path,
         PathBuf,
     },
+    pin::pin,
     process::Command,
     sync::mpsc,
     time::Duration,
@@ -3937,8 +3938,15 @@ impl Unmined for AnvilInstance {
             drop(ends);
             let _closed = stands.await.unwrap();
         };
-        let both = async { tokio::join!(run, pending) };
-        let (ended, ()) = timeout(Duration::from_secs(330), both)
+        let ends = async {
+            let mut run = pin!(run);
+            // A run that sends nothing ends before anything is pending.
+            tokio::select! {
+                ended = &mut run => ended,
+                () = pending => run.await,
+            }
+        };
+        let ended = timeout(Duration::from_secs(330), ends)
             .await
             .expect("the run ends by itself");
         format!("{:#}", ended.expect_err("no block takes it"))
@@ -4009,6 +4017,11 @@ async fn apply_waits_for_a_top_up_only_so_long() {
         declare_funding(path, "e2e", E2E_WALLET, TOP_UP_TO_WEI);
     })
     .await;
+    ProviderBuilder::new()
+        .connect_http(applied.anvil.endpoint_url())
+        .anvil_set_balance(E2E_WALLET.parse().unwrap(), U256::from(HELD_WEI))
+        .await
+        .expect("anvil_setBalance");
     let opts = apply::Options {
         fund: true,
         ..Default::default()
