@@ -328,9 +328,15 @@ struct Applied {
 
 impl Applied {
     async fn fresh() -> Applied {
+        Applied::declaring(|_| ()).await
+    }
+
+    /// The same, from a file to which `declare` adds more first.
+    async fn declaring(declare: impl FnOnce(&Path)) -> Applied {
         let anvil = spawn_anvil();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = prefilled_network_file(dir.path(), &anvil.endpoint());
+        declare(&path);
         apply_with(
             &path,
             apply::Options {
@@ -2874,33 +2880,25 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
 /// and sends nothing.
 #[tokio::test]
 async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_network_file(dir.path(), &anvil.endpoint());
-    declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
-    apply_with(
-        &path,
-        apply::Options {
-            confirm_fresh_deploy: true,
-            ..Default::default()
-        },
-    )
+    let stack = Applied::declaring(|path| {
+        declare_splitter(path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    })
     .await;
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
     let splitter = splitter_address();
     let contract = ReferralSplitterV2::new(splitter, &provider);
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
 
-    write_network_file(dir.path(), &anvil.endpoint());
-    declare_splitter(&path, OTHER_TREASURY, 2_500, OTHER_SPLITTER_FEE_WEI);
-    let cfg = NetworkConfig::load(&path).expect("config loads");
+    write_network_file(stack.dir.path(), &stack.anvil.endpoint());
+    declare_splitter(&stack.path, OTHER_TREASURY, 2_500, OTHER_SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
     let drifted = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         drifted.status_of("referral_splitter.settings"),
         Some(Status::Configure)
     );
     let other_treasury: Address = OTHER_TREASURY.parse().unwrap();
-    let converged = apply_with(&path, apply::Options::default()).await;
+    let converged = apply_with(&stack.path, apply::Options::default()).await;
     assert_eq!(
         converged.configured,
         [format!(
@@ -2914,7 +2912,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         contract.fee().call().await.unwrap(),
         U256::from(OTHER_SPLITTER_FEE_WEI)
     );
-    let again = apply_with(&path, apply::Options::default()).await;
+    let again = apply_with(&stack.path, apply::Options::default()).await;
     assert!(again.configured.is_empty(), "{:?}", again.configured);
 
     // Handed to another key, which accepts.
@@ -2937,9 +2935,9 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
             U256::ZERO,
         )
         .await;
-    write_network_file(dir.path(), &anvil.endpoint());
-    declare_splitter(&path, OTHER_TREASURY, 2_000, OTHER_SPLITTER_FEE_WEI);
-    let cfg = NetworkConfig::load(&path).expect("config loads");
+    write_network_file(stack.dir.path(), &stack.anvil.endpoint());
+    declare_splitter(&stack.path, OTHER_TREASURY, 2_000, OTHER_SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
     let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let settings = plan
         .items
@@ -2955,7 +2953,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         settings.detail
     );
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
-    let report = apply_with(&path, apply::Options::default()).await;
+    let report = apply_with(&stack.path, apply::Options::default()).await;
     assert_eq!(
         report.configured,
         [format!(
@@ -3195,23 +3193,15 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
 /// own check: its storage layout and upgrade test.
 #[tokio::test]
 async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_network_file(dir.path(), &anvil.endpoint());
-    declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
-    apply_with(
-        &path,
-        apply::Options {
-            confirm_fresh_deploy: true,
-            ..Default::default()
-        },
-    )
+    let stack = Applied::declaring(|path| {
+        declare_splitter(path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    })
     .await;
-    let cfg = NetworkConfig::load(&path).expect("config loads");
+    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
     let stack = cfg.contracts.stack().unwrap();
     let declared = cfg.splitter().unwrap().expect("the file declares one");
     let splitter = declared.address;
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
     let contract = ReferralSplitterV2::new(splitter, &provider);
 
     let x = platforms::platform_id(platforms::X.key);
@@ -3238,7 +3228,7 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
         .unwrap();
 
     let upgraded = apply_with(
-        &path,
+        &stack.path,
         apply::Options {
             upgrades: vec!["referral-splitter".parse().unwrap()],
             ..Default::default()
@@ -3296,27 +3286,19 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
 /// upgrade of the Notary Service, whose step runs first, included.
 #[tokio::test]
 async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
-    let anvil = spawn_anvil();
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = write_network_file(dir.path(), &anvil.endpoint());
-    DeclaredSplitter {
-        address: first_splitter_address(),
-        treasury: TREASURY,
-        share_bps: 3_000,
-        fee_wei: SPLITTER_FEE_WEI,
-    }
-    .write(&path);
-    apply_with(
-        &path,
-        apply::Options {
-            confirm_fresh_deploy: true,
-            ..Default::default()
-        },
-    )
+    let stack = Applied::declaring(|path| {
+        DeclaredSplitter {
+            address: first_splitter_address(),
+            treasury: TREASURY,
+            share_bps: 3_000,
+            fee_wei: SPLITTER_FEE_WEI,
+        }
+        .write(path);
+    })
     .await;
 
-    let cfg = NetworkConfig::load(&path).expect("config loads");
-    let provider = ProviderBuilder::new().connect_http(anvil.endpoint_url());
+    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
@@ -3334,7 +3316,7 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
     )
     .await
     .expect("apply connects")
-    .run(&path)
+    .run(&stack.path)
     .await
     .expect_err("the first splitter has no implementation to replace");
     let message = format!("{err:#}");
@@ -3363,17 +3345,9 @@ struct Upgraded {
 
 impl Upgraded {
     async fn deploy() -> Self {
-        let anvil = spawn_anvil();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = write_network_file(dir.path(), &anvil.endpoint());
-        declare_splitter(&path, TREASURY, 3_000, SPLITTER_FEE_WEI);
-        apply_with(
-            &path,
-            apply::Options {
-                confirm_fresh_deploy: true,
-                ..Default::default()
-            },
-        )
+        let Applied { anvil, path, dir } = Applied::declaring(|path| {
+            declare_splitter(path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+        })
         .await;
         let cfg = NetworkConfig::load(&path).expect("config loads");
         let mut network = Self {
