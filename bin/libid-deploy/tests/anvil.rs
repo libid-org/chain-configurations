@@ -651,9 +651,9 @@ async fn declarative_apply_cycle_never_touches_the_config() {
 /// one an operator uses by editing `accounts.notary`.
 #[tokio::test]
 async fn apply_converges_drifted_wiring_without_redeploying() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
@@ -667,7 +667,7 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     IdentityRegistry::new(identity_registry, &owned)
         .setProofVerifier(Address::repeat_byte(0x99))
         .send()
@@ -726,9 +726,9 @@ async fn apply_converges_drifted_wiring_without_redeploying() {
     );
     assert!(!drifted.has_deploys(), "drift is not a redeploy");
 
-    let repaired = apply_with(&stack.path, apply::Options::default()).await;
+    let repaired = apply_with(&applied.path, apply::Options::default()).await;
     assert!(repaired.deployed.is_empty());
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     assert_eq!(
         IdentityRegistry::new(identity_registry, &provider)
             .proofVerifier()
@@ -772,18 +772,18 @@ fn rotate_notary(path: &Path, notary: Address, retired: Address) {
 /// run has nothing to set.
 #[tokio::test]
 async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
     let new = Address::repeat_byte(0x42);
-    rotate_notary(&stack.path, new, old);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    rotate_notary(&applied.path, new, old);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let planned = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     for component in ["notary_service.signer", "notary_service.retired_notary"] {
         assert_eq!(planned.status_of(component), Some(Status::Configure));
     }
 
-    let rotated = apply_with(&stack.path, apply::Options::default()).await;
+    let rotated = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
         rotated.configured,
         [
@@ -791,7 +791,7 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
             format!("notary key {new:#x} trusted"),
         ]
     );
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let service =
         NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
     assert!(service.isTrustedNotary(new).call().await.unwrap());
@@ -801,7 +801,7 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
     for component in ["notary_service.signer", "notary_service.retired_notary"] {
         assert_eq!(settled.status_of(component), Some(Status::Ok));
     }
-    let again = apply_with(&stack.path, apply::Options::default()).await;
+    let again = apply_with(&applied.path, apply::Options::default()).await;
     assert!(again.configured.is_empty(), "{:?}", again.configured);
 }
 
@@ -810,17 +810,17 @@ async fn apply_takes_a_retired_notary_out_of_the_trusted_set() {
 /// names next is trusted.
 #[tokio::test]
 async fn apply_retires_the_declared_notary_until_the_file_names_another() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&stack.path, old, old);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let retired = apply_with(&stack.path, apply::Options::default()).await;
+    rotate_notary(&applied.path, old, old);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let retired = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
         retired.configured,
         [format!("notary key {old:#x} no longer trusted")]
     );
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let service =
         NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
@@ -837,13 +837,13 @@ async fn apply_retires_the_declared_notary_until_the_file_names_another() {
     assert!(settled
         .render()
         .contains("NO DECLARED NOTARY KEY IS TRUSTED"));
-    let again = apply_with(&stack.path, apply::Options::default()).await;
+    let again = apply_with(&applied.path, apply::Options::default()).await;
     assert!(again.configured.is_empty(), "{:?}", again.configured);
 
     let new = Address::repeat_byte(0x42);
-    write_network_file(stack.dir.path(), &stack.anvil.endpoint());
-    rotate_notary(&stack.path, new, old);
-    let named = apply_with(&stack.path, apply::Options::default()).await;
+    write_network_file(applied.dir.path(), &applied.anvil.endpoint());
+    rotate_notary(&applied.path, new, old);
+    let named = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(named.configured, [format!("notary key {new:#x} trusted")]);
     assert!(service.isTrustedNotary(new).call().await.unwrap());
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
@@ -853,21 +853,21 @@ async fn apply_retires_the_declared_notary_until_the_file_names_another() {
 /// run that stops at the missing CREATE2 deployer has already set them.
 #[tokio::test]
 async fn apply_sets_the_notary_keys_before_a_step_that_fails() {
-    let stack = Applied::fresh().await;
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let applied = Applied::fresh().await;
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     provider
         .anvil_set_code(CREATE2_DEPLOYER, Bytes::new())
         .await
         .expect("anvil_setCode");
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&stack.path, Address::repeat_byte(0x42), old);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), old);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("apply stops without the CREATE2 deployer")
         .to_string();
@@ -881,16 +881,16 @@ async fn apply_sets_the_notary_keys_before_a_step_that_fails() {
 /// upgraded first, and the same run then sets its keys.
 #[tokio::test]
 async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
     let old: Address = ANVIL_NOTARY.parse().unwrap();
-    rotate_notary(&stack.path, Address::repeat_byte(0x42), old);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), old);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     let stale_impl = deploy_contract_from(
         &owned,
         Artifacts::embedded().bytecode("IdentityRegistry").unwrap(),
@@ -914,7 +914,7 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     );
 
     let upgraded = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec![apply::Upgrade::NotaryService],
             ..Default::default()
@@ -937,16 +937,16 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
 /// upgrade back, and no `proofVerifier()` selector, so the read reverts.
 #[tokio::test]
 async fn apply_upgrades_a_proxy_before_reading_through_it() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     let stale_impl = deploy_contract_from(
         &owned,
         Artifacts::embedded().bytecode("NotaryService").unwrap(),
@@ -993,7 +993,7 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("the stale getter aborts a plain apply")
         .to_string();
@@ -1001,7 +1001,7 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
 
     // With it, the same run upgrades first and converges the rest.
     let upgraded = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec!["identity-registry".parse().unwrap()],
             ..Default::default()
@@ -1036,16 +1036,16 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
 /// the Notary Service's implementation, which has no `quoteFor`.
 #[tokio::test]
 async fn apply_upgrades_the_proof_verifier_before_the_registry_that_quotes_through_it() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     let stale_impl = deploy_contract_from(
         &owned,
         Artifacts::embedded().bytecode("NotaryService").unwrap(),
@@ -1074,7 +1074,7 @@ async fn apply_upgrades_the_proof_verifier_before_the_registry_that_quotes_throu
     );
 
     let upgraded = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec![
                 "identity-registry".parse().unwrap(),
@@ -1485,11 +1485,11 @@ async fn wired_verifiers<P: Provider>(
 /// for by clearing the code at the release's names.
 #[tokio::test]
 async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_name() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
-    let copies = stack.anvil.wire_onto_copies(&cfg).await;
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
+    let copies = applied.anvil.wire_onto_copies(&cfg).await;
     assert_ne!(copies[platforms::X.label], copies[platforms::GITHUB.label]);
     for circuit in platforms::circuits() {
         provider
@@ -1522,7 +1522,7 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
     // While the endpoint cannot say which verifier is in use, neither run
     // takes it for none.
     let unavailable = SkewedRpc::start(
-        stack.anvil.endpoint_url(),
+        applied.anvil.endpoint_url(),
         Skew::CallUnavailable(PlatformVerifierBase::honkVerifierCall::SELECTOR.into()),
     )
     .await;
@@ -1533,7 +1533,7 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
     let apply = Applier::connect(&cfg, &rpc, &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("apply cannot read the verifier in use");
     let plan = Plan::build(&cfg, &rpc)
@@ -1549,7 +1549,7 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
         nonce
     );
 
-    let kept = apply_with(&stack.path, apply::Options::default()).await;
+    let kept = apply_with(&applied.path, apply::Options::default()).await;
     assert!(kept.deployed.is_empty(), "{:?}", kept.deployed);
     assert!(kept.configured.is_empty(), "{:?}", kept.configured);
     assert_eq!(wired_verifiers(&provider, &cfg).await, copies);
@@ -1572,11 +1572,11 @@ async fn platform_verifiers_keep_a_verifier_with_the_vendored_code_under_any_nam
 /// copies stands in for verifiers of another circuits release.
 #[tokio::test]
 async fn platform_verifiers_off_the_vendored_code_rotate_onto_the_release_verifier() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
-    for copy in stack.anvil.wire_onto_copies(&cfg).await.into_values() {
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
+    for copy in applied.anvil.wire_onto_copies(&cfg).await.into_values() {
         provider
             .anvil_set_code(copy, Bytes::from(vec![0x00]))
             .await
@@ -1596,7 +1596,7 @@ async fn platform_verifiers_off_the_vendored_code_rotate_onto_the_release_verifi
         );
     }
 
-    let repaired = apply_with(&stack.path, apply::Options::default()).await;
+    let repaired = apply_with(&applied.path, apply::Options::default()).await;
     assert!(repaired.deployed.is_empty(), "{:?}", repaired.deployed);
     let release: BTreeMap<_, _> = platforms::LAUNCH
         .iter()
@@ -1628,21 +1628,24 @@ async fn platform_verifiers_off_the_vendored_code_rotate_onto_the_release_verifi
 /// copy the Platform Verifiers use, so none holds the vendored code.
 #[tokio::test]
 async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
     let x_proxy: Address = cfg.contracts.x_platform_verifier.get().unwrap();
     let pinned = platforms::X.circuit().verifier_address();
 
-    let copy =
-        deploy_verifier_copy(&stack.anvil.endpoint(), ANVIL_KEY, platforms::X.circuit())
-            .await;
+    let copy = deploy_verifier_copy(
+        &applied.anvil.endpoint(),
+        ANVIL_KEY,
+        platforms::X.circuit(),
+    )
+    .await;
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     for proxy in [
         x_proxy,
         cfg.contracts.github_platform_verifier.get().unwrap(),
@@ -1675,7 +1678,7 @@ async fn apply_refuses_a_rotation_onto_code_the_implementation_does_not_pin() {
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("apply cannot rotate onto code the implementation refuses");
     let message = format!("{err:#}");
@@ -1820,12 +1823,12 @@ async fn the_handle_escrow_resolves_through_the_identity_registry_beside_it() {
 /// the mismatch, so the test writes it into the escrow's storage.
 #[tokio::test]
 async fn apply_stops_at_an_escrow_bound_to_another_identity_registry() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
     let handle_escrow: Address = cfg.contracts.handle_escrow.get().unwrap();
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
 
     // The slot really is the one `registry()` reads, or this proves nothing.
     let slot = escrow_registry_slot();
@@ -1863,7 +1866,7 @@ async fn apply_stops_at_an_escrow_bound_to_another_identity_registry() {
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("apply cannot rebind the escrow")
         .to_string();
@@ -2880,25 +2883,25 @@ async fn the_referral_splitter_splits_a_referred_fee_between_the_treasury_and_th
 /// and sends nothing.
 #[tokio::test]
 async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
-    let stack = Applied::declaring(|path| {
+    let applied = Applied::declaring(|path| {
         declare_splitter(path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     })
     .await;
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let splitter = splitter_address();
     let contract = ReferralSplitterV2::new(splitter, &provider);
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
 
-    write_network_file(stack.dir.path(), &stack.anvil.endpoint());
-    declare_splitter(&stack.path, OTHER_TREASURY, 2_500, OTHER_SPLITTER_FEE_WEI);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    write_network_file(applied.dir.path(), &applied.anvil.endpoint());
+    declare_splitter(&applied.path, OTHER_TREASURY, 2_500, OTHER_SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let drifted = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     assert_eq!(
         drifted.status_of("referral_splitter.settings"),
         Some(Status::Configure)
     );
     let other_treasury: Address = OTHER_TREASURY.parse().unwrap();
-    let converged = apply_with(&stack.path, apply::Options::default()).await;
+    let converged = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
         converged.configured,
         [format!(
@@ -2912,7 +2915,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         contract.fee().call().await.unwrap(),
         U256::from(OTHER_SPLITTER_FEE_WEI)
     );
-    let again = apply_with(&stack.path, apply::Options::default()).await;
+    let again = apply_with(&applied.path, apply::Options::default()).await;
     assert!(again.configured.is_empty(), "{:?}", again.configured);
 
     // Handed to another key, which accepts.
@@ -2935,9 +2938,9 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
             U256::ZERO,
         )
         .await;
-    write_network_file(stack.dir.path(), &stack.anvil.endpoint());
-    declare_splitter(&stack.path, OTHER_TREASURY, 2_000, OTHER_SPLITTER_FEE_WEI);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    write_network_file(applied.dir.path(), &applied.anvil.endpoint());
+    declare_splitter(&applied.path, OTHER_TREASURY, 2_000, OTHER_SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let plan = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let settings = plan
         .items
@@ -2953,7 +2956,7 @@ async fn the_splitter_settings_follow_the_file_while_the_deployer_owns_it() {
         settings.detail
     );
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
-    let report = apply_with(&stack.path, apply::Options::default()).await;
+    let report = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
         report.configured,
         [format!(
@@ -3104,14 +3107,14 @@ async fn a_network_moves_from_the_first_splitter_to_the_upgradeable_one() {
 /// old registry: it answers no `bindWithFeeCall` and keeps the owner.
 #[tokio::test]
 async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
-    let stack = Applied::fresh().await;
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let applied = Applied::fresh().await;
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
     let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
     let owned = ProviderBuilder::new()
         .wallet(EthereumWallet::from(key))
-        .connect_http(stack.anvil.endpoint_url());
+        .connect_http(applied.anvil.endpoint_url());
     let stale_impl = deploy_contract_from(
         &owned,
         Artifacts::embedded().bytecode("NotaryService").unwrap(),
@@ -3129,8 +3132,8 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
         .await
         .unwrap();
 
-    declare_splitter(&stack.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    declare_splitter(&applied.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let stale = Plan::build(&cfg, &cfg.file_rpc()).await.expect("plan");
     let fee_call = stale
         .items
@@ -3154,7 +3157,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("no splitter over a registry that never pays it")
         .to_string();
@@ -3162,7 +3165,7 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
     assert_eq!(owned.get_transaction_count(deployer).await.unwrap(), nonce);
 
     let upgraded = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec!["identity-registry".parse().unwrap()],
             ..Default::default()
@@ -3193,15 +3196,15 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
 /// own check: its storage layout and upgrade test.
 #[tokio::test]
 async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
-    let stack = Applied::declaring(|path| {
+    let applied = Applied::declaring(|path| {
         declare_splitter(path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     })
     .await;
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let stack = cfg.contracts.stack().unwrap();
     let declared = cfg.splitter().unwrap().expect("the file declares one");
     let splitter = declared.address;
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let contract = ReferralSplitterV2::new(splitter, &provider);
 
     let x = platforms::platform_id(platforms::X.key);
@@ -3228,7 +3231,7 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
         .unwrap();
 
     let upgraded = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec!["referral-splitter".parse().unwrap()],
             ..Default::default()
@@ -3286,7 +3289,7 @@ async fn apply_upgrades_the_referral_splitter_behind_its_proxy() {
 /// upgrade of the Notary Service, whose step runs first, included.
 #[tokio::test]
 async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
-    let stack = Applied::declaring(|path| {
+    let applied = Applied::declaring(|path| {
         DeclaredSplitter {
             address: first_splitter_address(),
             treasury: TREASURY,
@@ -3297,8 +3300,8 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
     })
     .await;
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     let deployer: Address = ANVIL_OWNER.parse().unwrap();
     let nonce = provider.get_transaction_count(deployer).await.unwrap();
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
@@ -3316,7 +3319,7 @@ async fn apply_refuses_to_upgrade_the_first_referral_splitter() {
     )
     .await
     .expect("apply connects")
-    .run(&stack.path)
+    .run(&applied.path)
     .await
     .expect_err("the first splitter has no implementation to replace");
     let message = format!("{err:#}");
@@ -3790,13 +3793,13 @@ async fn repoint_waits_for_a_receipt_only_so_long() {
 /// what it just deployed at the block that mined it, so the run converges.
 #[tokio::test]
 async fn apply_reads_back_a_deploy_at_the_block_that_mined_it() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let behind = SkewedRpc::start(stack.anvil.endpoint_url(), Skew::LatestBehind).await;
-    write_network_file(stack.dir.path(), behind.endpoint());
-    declare_splitter(&stack.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    let behind = SkewedRpc::start(applied.anvil.endpoint_url(), Skew::LatestBehind).await;
+    write_network_file(applied.dir.path(), behind.endpoint());
+    declare_splitter(&applied.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     let converged = apply_with(
-        &stack.path,
+        &applied.path,
         apply::Options {
             upgrades: vec![
                 "identity-registry".parse().unwrap(),
@@ -3815,8 +3818,8 @@ async fn apply_reads_back_a_deploy_at_the_block_that_mined_it() {
         )]
     );
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let direct = cfg.override_rpc(&stack.anvil.endpoint());
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let direct = cfg.override_rpc(&applied.anvil.endpoint());
     let settled = Plan::build(&cfg, &direct).await.expect("plan");
     assert!(!settled.has_deploys(), "{}", settled.render());
     for component in [
@@ -3839,12 +3842,13 @@ async fn apply_reads_back_a_deploy_at_the_block_that_mined_it() {
 /// found`: apply reads it again until the block is there.
 #[tokio::test]
 async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let unseen = SkewedRpc::start(stack.anvil.endpoint_url(), Skew::UnseenBlock(2)).await;
-    write_network_file(stack.dir.path(), unseen.endpoint());
-    declare_splitter(&stack.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
-    let converged = apply_with(&stack.path, apply::Options::default()).await;
+    let unseen =
+        SkewedRpc::start(applied.anvil.endpoint_url(), Skew::UnseenBlock(2)).await;
+    write_network_file(applied.dir.path(), unseen.endpoint());
+    declare_splitter(&applied.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
+    let converged = apply_with(&applied.path, apply::Options::default()).await;
     assert_eq!(
         converged.deployed,
         [(
@@ -3853,8 +3857,8 @@ async fn apply_reads_a_deploy_back_again_while_the_rpc_lacks_its_block() {
         )]
     );
 
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
-    let direct = cfg.override_rpc(&stack.anvil.endpoint());
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let direct = cfg.override_rpc(&applied.anvil.endpoint());
     let settled = Plan::build(&cfg, &direct).await.expect("plan");
     for component in ["referral_splitter.wiring", "referral_splitter.settings"] {
         assert_eq!(
@@ -3908,10 +3912,11 @@ async fn apply_deploys_and_wires_a_fresh_stack_through_an_rpc_one_block_behind()
 /// its transaction.
 #[tokio::test]
 async fn apply_stops_at_a_factory_deploy_that_reverted() {
-    let stack = Applied::fresh().await;
+    let applied = Applied::fresh().await;
 
-    let short = SkewedRpc::start(stack.anvil.endpoint_url(), Skew::HalfGasEstimate).await;
-    write_network_file(stack.dir.path(), short.endpoint());
+    let short =
+        SkewedRpc::start(applied.anvil.endpoint_url(), Skew::HalfGasEstimate).await;
+    write_network_file(applied.dir.path(), short.endpoint());
     let first = first_splitter_address();
     DeclaredSplitter {
         address: first,
@@ -3919,13 +3924,13 @@ async fn apply_stops_at_a_factory_deploy_that_reverted() {
         share_bps: 3_000,
         fee_wei: SPLITTER_FEE_WEI,
     }
-    .write(&stack.path);
-    let cfg = NetworkConfig::load(&stack.path).expect("config loads");
+    .write(&applied.path);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
     let err = Applier::connect(&cfg, &cfg.file_rpc(), &signer, apply::Options::default())
         .await
         .expect("apply connects")
-        .run(&stack.path)
+        .run(&applied.path)
         .await
         .expect_err("the splitter deploy reverted")
         .to_string();
@@ -3936,7 +3941,7 @@ async fn apply_stops_at_a_factory_deploy_that_reverted() {
         )),
         "got: {err}"
     );
-    let provider = ProviderBuilder::new().connect_http(stack.anvil.endpoint_url());
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
     assert!(provider.get_code_at(first).await.unwrap().is_empty());
 }
 
