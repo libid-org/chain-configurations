@@ -120,6 +120,7 @@ use libid_contracts::{
         FactoryGenesis,
         CREATE2_DEPLOYER,
         CREATE2_DEPLOYER_FUNDING_WEI,
+        CREATE2_DEPLOYER_SIGNER,
     },
     landed::Landed,
     send_once,
@@ -677,12 +678,13 @@ impl<'a> Applier<'a> {
                 self.cfg.network.name
             );
         }
-        self.receipt_of(
-            "CREATE2 deployer install",
-            ensure_create2_deployer(&self.provider),
-        )
-        .await
-        .context("the canonical CREATE2 deployer is the onboarding gate")?;
+        let install = format!(
+            "CREATE2 deployer install (a payment to {CREATE2_DEPLOYER_SIGNER:#x}, then \
+             that account's own transaction)"
+        );
+        self.receipt_of(&install, ensure_create2_deployer(&self.provider))
+            .await
+            .context("the canonical CREATE2 deployer is the onboarding gate")?;
         let installed = genesis.ensure(&self.provider, &self.artifacts);
         let libid_factory = self.receipt_of("LibidFactory install", installed).await?;
 
