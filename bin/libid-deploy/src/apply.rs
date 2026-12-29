@@ -1295,7 +1295,7 @@ impl<'a> Applier<'a> {
         name: &str,
         creation_code: Bytes,
     ) -> Result<Address> {
-        let (factory, sender) = (self.factory, self.sender);
+        let factory = self.factory;
         let contract = LibidFactory::new(factory, &self.provider);
         let predicted = predict_address(factory, name);
 
