@@ -215,12 +215,6 @@ pub const TELEGRAM: Platform = Platform {
 /// profile, and the ceremony contracts revert on one.
 pub const LAUNCH: &[Platform] = &[X, GITHUB, GOOGLE, TELEGRAM];
 
-/// The platforms `libid-contracts` ships a Platform Verifier for that this
-/// tool does not launch: no network file declares their contracts and
-/// apply deploys none of them. The registry knows their profiles, and
-/// accepts no binding for one until its verifier is registered.
-pub const NOT_LAUNCHED: &[PlatformVerifier] = &[];
-
 /// The ceremony circuits the launch platforms prove under, in the crate's
 /// order: one verifier each, shared by the platforms of one circuit.
 pub fn circuits() -> BTreeSet<Circuit> {
@@ -238,8 +232,14 @@ pub fn platform_id(key: &str) -> FixedBytes<32> {
 // The contract table (`PlatformVerifier::notarizes`) must agree with the
 // profile table. Checked where a mistake cannot run.
 const _: () = {
-    assert!(profiles::LAUNCH.len() == LAUNCH.len() + NOT_LAUNCHED.len());
-    assert!(PlatformVerifier::ALL.len() == LAUNCH.len() + NOT_LAUNCHED.len());
+    assert!(
+        profiles::LAUNCH.len() == LAUNCH.len(),
+        "a platform is missing from LAUNCH: add it, per_network until a network has it"
+    );
+    assert!(
+        PlatformVerifier::ALL.len() == LAUNCH.len(),
+        "a platform is missing from LAUNCH: add it, per_network until a network has it"
+    );
     assert!(X.verifier.notarizes());
     assert!(profiles::X.attestation_count() == 2);
     assert!(GITHUB.verifier.notarizes());
@@ -266,7 +266,10 @@ const _: () = {
     assert!(profiles::GITHUB.ceremony_version == LAUNCH_VERIFIER_VERSION);
     assert!(profiles::GOOGLE.ceremony_version == LAUNCH_VERIFIER_VERSION);
     assert!(profiles::TELEGRAM.ceremony_version == LAUNCH_VERIFIER_VERSION);
-    assert!(platforms::PLATFORMS.len() == LAUNCH.len() + NOT_LAUNCHED.len());
+    assert!(
+        platforms::PLATFORMS.len() == LAUNCH.len(),
+        "a platform is missing from LAUNCH: add it, per_network until a network has it"
+    );
 };
 
 #[cfg(test)]
@@ -292,31 +295,25 @@ mod tests {
     }
 
     /// Every platform the profile and identity tables know is a launch
-    /// platform here or named as not launched, never both.
+    /// platform here.
     #[test]
     fn the_launch_list_matches_the_generated_tables() {
         let launched = |key: &str| LAUNCH.iter().any(|p| p.key == key);
-        let not_launched = |key: &str| NOT_LAUNCHED.iter().any(|v| v.platform() == key);
         for profile in profiles::LAUNCH {
             assert!(
-                launched(profile.platform) != not_launched(profile.platform),
-                "{} must be launched or named as not launched",
+                launched(profile.platform),
+                "{} must be launched",
                 profile.platform
             );
         }
         for platform in &platforms::PLATFORMS {
-            assert!(
-                launched(platform.key) != not_launched(platform.key),
-                "{} must be launched or named as not launched",
-                platform.key
-            );
+            assert!(launched(platform.key), "{} must be launched", platform.key);
         }
         assert!(!launched("discord"));
     }
 
     /// One circuit for both TLSNotary platforms, a separate one each for
-    /// Google and Telegram: the statement, not the platform, decides. A
-    /// circuit only an unlaunched platform proves under gets no verifier.
+    /// Google and Telegram: the statement, not the platform, decides.
     #[test]
     fn the_circuits_follow_the_statements() {
         assert_eq!(X.circuit(), GITHUB.circuit());
@@ -330,9 +327,6 @@ mod tests {
                 Circuit::OidcTelegram
             ]
         );
-        for verifier in NOT_LAUNCHED {
-            assert!(!circuits().contains(&verifier.circuit()));
-        }
     }
 
     /// Every platform's Platform Verifier is a canonical contract with its
