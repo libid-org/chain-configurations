@@ -461,11 +461,9 @@ mod tests {
                     assert!(list.len() as u64 > remove._threshold.to::<u64>(), "GS201");
                     let index =
                         list.iter().position(|o| *o == remove.owner).expect("GS205");
-                    let prev = if index == 0 {
-                        SENTINEL_OWNERS
-                    } else {
-                        list[index - 1]
-                    };
+                    let prev = index
+                        .checked_sub(1)
+                        .map_or(SENTINEL_OWNERS, |before| list[before]);
                     assert_eq!(prev, remove.prevOwner, "GS205");
                     list.remove(index);
                     threshold = remove._threshold.to();

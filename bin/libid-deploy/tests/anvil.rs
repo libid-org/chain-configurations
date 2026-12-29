@@ -347,6 +347,37 @@ impl Applied {
         .await;
         Applied { anvil, path, dir }
     }
+
+    /// Upgrades `proxy` to the implementation of `contract`, which has no
+    /// function `missing`. Returns the provider of the proxy's owner.
+    async fn stand_in(
+        &self,
+        proxy: Address,
+        contract: &str,
+        missing: &str,
+    ) -> impl Provider {
+        let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
+        let owned = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(key))
+            .connect_http(self.anvil.endpoint_url());
+        let stale_impl = deploy_contract_from(
+            &owned,
+            Artifacts::embedded().bytecode(contract).unwrap(),
+            &format!("an implementation without {missing}"),
+            None,
+        )
+        .await
+        .expect("stand-in implementation deploys");
+        IUUPSUpgradeable::new(proxy, &owned)
+            .upgradeToAndCall(stale_impl, Bytes::new())
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        owned
+    }
 }
 
 /// What the tests ask of a plan.
@@ -887,26 +918,9 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     rotate_notary(&applied.path, Address::repeat_byte(0x42), old);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let notary_service: Address = cfg.contracts.notary_service.get().unwrap();
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
-    let stale_impl = deploy_contract_from(
-        &owned,
-        Artifacts::embedded().bytecode("IdentityRegistry").unwrap(),
-        "an implementation without isTrustedNotary()",
-        None,
-    )
-    .await
-    .expect("stand-in implementation deploys");
-    IUUPSUpgradeable::new(notary_service, &owned)
-        .upgradeToAndCall(stale_impl, Bytes::new())
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
+    let owned = applied
+        .stand_in(notary_service, "IdentityRegistry", "isTrustedNotary()")
+        .await;
     let service = NotaryService::new(notary_service, &owned);
     assert!(
         service.isTrustedNotary(old).call().await.is_err(),
@@ -943,26 +957,9 @@ async fn apply_upgrades_a_proxy_before_reading_through_it() {
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
-    let stale_impl = deploy_contract_from(
-        &owned,
-        Artifacts::embedded().bytecode("NotaryService").unwrap(),
-        "an implementation without proofVerifier()",
-        None,
-    )
-    .await
-    .expect("stand-in implementation deploys");
-    IUUPSUpgradeable::new(identity_registry, &owned)
-        .upgradeToAndCall(stale_impl, Bytes::new())
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
+    let owned = applied
+        .stand_in(identity_registry, "NotaryService", "proofVerifier()")
+        .await;
     assert!(
         IdentityRegistry::new(identity_registry, &owned)
             .proofVerifier()
@@ -1042,26 +1039,9 @@ async fn apply_upgrades_the_proof_verifier_before_the_registry_that_quotes_throu
     let proof_verifier: Address = cfg.contracts.ceremony_proof_verifier.get().unwrap();
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
-    let stale_impl = deploy_contract_from(
-        &owned,
-        Artifacts::embedded().bytecode("NotaryService").unwrap(),
-        "an implementation without quoteFor()",
-        None,
-    )
-    .await
-    .expect("stand-in implementation deploys");
-    IUUPSUpgradeable::new(proof_verifier, &owned)
-        .upgradeToAndCall(stale_impl, Bytes::new())
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
+    let owned = applied
+        .stand_in(proof_verifier, "NotaryService", "quoteFor()")
+        .await;
     let registry = IdentityRegistry::new(identity_registry, &owned);
     let platform_id = platforms::platform_id(platforms::GITHUB.key);
     assert!(
@@ -3111,26 +3091,9 @@ async fn the_splitter_lands_with_the_registry_upgrade_that_pays_it() {
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
     let identity_registry: Address = cfg.contracts.identity_registry.get().unwrap();
 
-    let key: PrivateKeySigner = ANVIL_KEY.parse().unwrap();
-    let owned = ProviderBuilder::new()
-        .wallet(EthereumWallet::from(key))
-        .connect_http(applied.anvil.endpoint_url());
-    let stale_impl = deploy_contract_from(
-        &owned,
-        Artifacts::embedded().bytecode("NotaryService").unwrap(),
-        "an implementation without bindWithFeeCall",
-        None,
-    )
-    .await
-    .expect("stand-in implementation deploys");
-    IUUPSUpgradeable::new(identity_registry, &owned)
-        .upgradeToAndCall(stale_impl, Bytes::new())
-        .send()
-        .await
-        .unwrap()
-        .get_receipt()
-        .await
-        .unwrap();
+    let owned = applied
+        .stand_in(identity_registry, "NotaryService", "bindWithFeeCall")
+        .await;
 
     declare_splitter(&applied.path, TREASURY, 3_000, SPLITTER_FEE_WEI);
     let cfg = NetworkConfig::load(&applied.path).expect("config loads");
