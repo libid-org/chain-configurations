@@ -4047,6 +4047,25 @@ async fn apply_waits_for_the_factory_only_so_long() {
     );
 }
 
+/// Apply names the CREATE2 deployer whose install no block takes, and the
+/// one-time signer, whose own transaction is the second of the install.
+#[tokio::test]
+async fn apply_waits_for_the_create2_deployer_only_so_long() {
+    let anvil = spawn_bare_anvil();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_network_file(dir.path(), &anvil.endpoint());
+    let opts = apply::Options {
+        confirm_fresh_deploy: true,
+        fund: true,
+        ..Default::default()
+    };
+    let error = anvil.apply_unmined(&path, opts).await;
+    assert!(error.contains("CREATE2 deployer install"), "{error}");
+    assert!(error.contains("no receipt"), "{error}");
+    let signer = format!("{CREATE2_DEPLOYER_SIGNER:#x}");
+    assert!(error.contains(&signer), "{error}");
+}
+
 /// An existing stack upgraded and given its splitter through an endpoint
 /// whose `latest` state is one block behind the head, as a load-balanced RPC
 /// answers from a backend that has not seen the newest block: apply reads
