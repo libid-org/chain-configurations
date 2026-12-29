@@ -370,7 +370,7 @@ impl Applied {
         proxy: Address,
         contract: &str,
         missing: &str,
-    ) -> impl Provider {
+    ) -> impl Provider + '_ {
         let owned = self.anvil.owner();
         let stale_impl = deploy_contract_from(
             &owned,
