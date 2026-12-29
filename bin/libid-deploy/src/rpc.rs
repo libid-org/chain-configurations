@@ -188,11 +188,6 @@ impl RpcEndpoint {
         )
     }
 
-    /// Whether `--rpc-url` named the endpoint.
-    pub fn is_override(&self) -> bool {
-        matches!(self.source, Source::Flag { .. })
-    }
-
     /// The endpoint by origin: scheme, host and port, never the path or
     /// the query, where a private endpoint carries its key.
     pub fn origin(&self) -> String {
@@ -462,7 +457,6 @@ mod tests {
     fn the_file_is_the_default() {
         let rpc = RpcEndpoint::resolve(&config("http://anvil:8545"), None).unwrap();
         assert_eq!(rpc.url.as_str(), "http://anvil:8545/");
-        assert!(!rpc.is_override());
         assert_eq!(rpc.describe(), "http://anvil:8545 (network.rpc_url)");
     }
 
@@ -475,7 +469,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rpc.url.as_str(), "http://127.0.0.1:8545/");
-        assert!(rpc.is_override());
         assert_eq!(
             rpc.describe(),
             "http://127.0.0.1:8545 (--rpc-url; network.rpc_url names \
@@ -660,7 +653,6 @@ mod tests {
         let rpc =
             RpcEndpoint::resolve(&config(""), Some("http://127.0.0.1:8545")).unwrap();
         assert_eq!(rpc.url.as_str(), "http://127.0.0.1:8545/");
-        assert!(rpc.is_override());
         assert_eq!(
             rpc.describe(),
             "http://127.0.0.1:8545 (--rpc-url; the file names no endpoint)"
