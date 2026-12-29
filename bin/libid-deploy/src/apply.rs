@@ -786,7 +786,8 @@ impl<'a> Applier<'a> {
 
     /// The Notary Service trusts none of the retired signers, and the declared
     /// one unless it is retired. The retired ones go first, so a run that
-    /// stops later has taken them out.
+    /// stops later has taken them out. The file names each key once, so no
+    /// send changes the answer read for another key.
     async fn notary_keys(&mut self) -> Result<()> {
         let accounts = &self.cfg.accounts;
         let retired = accounts.retired_notaries.iter().map(|key| (*key, false));
@@ -1715,6 +1716,15 @@ mod tests {
         for platform in platforms::LAUNCH {
             assert_eq!(platform.upgrade.contracts_key(), platform.contracts_key);
             assert_eq!(platform.upgrade.contract(), platform.contract());
+        }
+    }
+
+    /// Each JWT root list's `--upgrade` replaces that list.
+    #[test]
+    fn each_root_list_names_its_own_upgrade() {
+        for list in platforms::LAUNCH.iter().filter_map(|p| p.jwt_roots) {
+            assert_eq!(list.upgrade.contracts_key(), list.contracts_key);
+            assert_eq!(list.upgrade.contract(), list.contract);
         }
     }
 

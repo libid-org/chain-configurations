@@ -954,6 +954,44 @@ async fn apply_upgrades_the_notary_service_before_setting_its_keys() {
     assert!(!service.isTrustedNotary(old).call().await.unwrap());
 }
 
+/// A run that cannot read the trust in one retired key has taken out the
+/// one before it.
+#[tokio::test]
+async fn a_failed_read_of_one_retired_notary_leaves_the_one_before_it_out() {
+    let applied = Applied::fresh().await;
+    let first: Address = ANVIL_NOTARY.parse().unwrap();
+    let second = Address::repeat_byte(0x41);
+    rotate_notary(&applied.path, Address::repeat_byte(0x42), &[first, second]);
+    let cfg = NetworkConfig::load(&applied.path).expect("config loads");
+    let unavailable = SkewedRpc::start(
+        applied.anvil.endpoint_url(),
+        Skew::CallAboutUnavailable(
+            NotaryService::isTrustedNotaryCall::SELECTOR.into(),
+            second,
+        ),
+    )
+    .await;
+    let signer = SignerSource::from_spec(ANVIL_KEY).expect("local signer");
+    let error = Applier::connect(
+        &cfg,
+        &cfg.override_rpc(unavailable.endpoint()),
+        &signer,
+        apply::Options::default(),
+    )
+    .await
+    .expect("apply connects")
+    .run(&applied.path)
+    .await
+    .expect_err("the trust in the second key cannot be read");
+    let text = format!("{error:#}");
+    assert!(text.contains("isTrustedNotary read failed"), "{text}");
+
+    let provider = ProviderBuilder::new().connect_http(applied.anvil.endpoint_url());
+    let service =
+        NotaryService::new(cfg.contracts.notary_service.get().unwrap(), &provider);
+    assert!(!service.isTrustedNotary(first).call().await.unwrap());
+}
+
 /// Every call of a run that has something to set in each step goes out in the
 /// order of the steps, and within a step in the order of the file: a retired
 /// key before the next one, one root list settled before the other is
