@@ -62,6 +62,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The binary answers `--version` with the crate's, so a tag that says another names the wrong tool.
+      - name: Check that the tag is libid-deploy's version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "libid-deploy") | .version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but libid-deploy is $version: release it as v$version."
+            exit 1
+          fi
       # anvil for the integration tests.
       - id: foundry
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
